@@ -1,0 +1,112 @@
+Amagi Sync M0 POC — 隔離技術可行性驗證
+git 執行檔: git → git version 2.45.1.windows.1
+加密: age crate 0.12.1（X25519 recipients）；簽章: ed25519-dalek 2.x（verify_strict）
+隔離工作目錄: D:\projects\agent\Amagi Sync\amagi-sync\poc\work\run-1795597869-31740
+資料: 全部為程式產生的合成 repo 與測試金鑰；storage remote 為本機 bare repo；無任何網路連線
+
+== G01 初次完整 bundle、新裝置還原 ==
+  [PASS] G01 首次發布為完整 bundle，僅含 allowlist ref — outcome=Published { generation: 1, kind: "full" } bundle=5438B pack物件=15 (rev-list --objects main=15) heads=["refs/heads/main"]
+  [PASS] G01 新裝置（空目錄）Pull 還原 — Initialized("8152d433a60629cbe175eeb5c3b6773caeea1633")
+  [PASS] G01 A 與新裝置 B：commit／tree／refs／fsck — commit A=8152d433 B=8152d433 | tree d1c4a6f9=d1c4a6f9 | amagi-ref 8152d433/8152d433 | fsck A=true B=true
+  [PASS] G01 B 只得到選定 refs；未選分支／tag 的 commit 不存在 — B refs=[refs/heads/main, refs/remotes/amagi/main] private-wip commit ac4c3cb2 存在於 B=false
+  [PASS] G01 工作區檔案內容雜湊一致（含 binary、中文空格路徑） — wt=8d813b2b
+
+== G02 A→B→A 多輪增量 ==
+  [PASS] G02 B→storage 第 1 輪：增量 bundle 只含必要物件 — gen=2 base=8152d433 prerequisites=["8152d433"] bundle=504B pack物件=4（BASE..ref 必要=4，全歷史=19）
+  [PASS] G02 A Pull 第 1 輪為 fast-forward — FastForwarded { from: "8152d433a60629cbe175eeb5c3b6773caeea1633", to: "ed390503890e90ec91b
+  [PASS] G02 第 1 輪 B→A 後一致 — commit A=ed390503 B=ed390503 | tree bd9cc451=bd9cc451 | amagi-ref ed390503/ed390503 | fsck A=true B=true
+  [PASS] G02 A→storage 第 1 輪：增量 bundle 只含必要物件 — gen=3 base=ed390503 prerequisites=["ed390503"] bundle=867B pack物件=8（BASE..ref 必要=8，全歷史=27）
+  [PASS] G02 B Pull 第 1 輪為 fast-forward — FastForwarded { from: "ed390503890e90ec91bea212cf6157731f6227ff", to: "bdf2804913b10f87a46
+  [PASS] G02 第 1 輪 A→B 後一致 — commit A=bdf28049 B=bdf28049 | tree de011d14=de011d14 | amagi-ref bdf28049/bdf28049 | fsck A=true B=true
+  [PASS] G02 B→storage 第 2 輪：增量 bundle 只含必要物件 — gen=4 base=bdf28049 prerequisites=["bdf28049"] bundle=496B pack物件=4（BASE..ref 必要=4，全歷史=31）
+  [PASS] G02 A Pull 第 2 輪為 fast-forward — FastForwarded { from: "bdf2804913b10f87a46e7d2b3b887779c5b8b0d4", to: "e7b2825e984837be1a0
+  [PASS] G02 第 2 輪 B→A 後一致 — commit A=e7b2825e B=e7b2825e | tree 1c1f7784=1c1f7784 | amagi-ref e7b2825e/e7b2825e | fsck A=true B=true
+  [PASS] G02 A→storage 第 2 輪：增量 bundle 只含必要物件 — gen=5 base=e7b2825e prerequisites=["e7b2825e"] bundle=863B pack物件=8（BASE..ref 必要=8，全歷史=39）
+  [PASS] G02 B Pull 第 2 輪為 fast-forward — FastForwarded { from: "e7b2825e984837be1a0aa6d30f0e994c4339ac27", to: "40c525b1d7e923b672d
+  [PASS] G02 第 2 輪 A→B 後一致 — commit A=40c525b1 B=40c525b1 | tree fc02c34a=fc02c34a | amagi-ref 40c525b1/40c525b1 | fsck A=true B=true
+  [PASS] G02 B→storage 第 3 輪：增量 bundle 只含必要物件 — gen=6 base=40c525b1 prerequisites=["40c525b1"] bundle=498B pack物件=4（BASE..ref 必要=4，全歷史=43）
+  [PASS] G02 A Pull 第 3 輪為 fast-forward — FastForwarded { from: "40c525b1d7e923b672db132f046c40bf7e309b6e", to: "5220c7c2f47eb045a23
+  [PASS] G02 第 3 輪 B→A 後一致 — commit A=5220c7c2 B=5220c7c2 | tree 1ff535e8=1ff535e8 | amagi-ref 5220c7c2/5220c7c2 | fsck A=true B=true
+  [PASS] G02 A→storage 第 3 輪：增量 bundle 只含必要物件 — gen=7 base=5220c7c2 prerequisites=["5220c7c2"] bundle=813B pack物件=8（BASE..ref 必要=8，全歷史=51）
+  [PASS] G02 B Pull 第 3 輪為 fast-forward — FastForwarded { from: "5220c7c2f47eb045a23039e602c27be96205649b", to: "ccda040764581d8b62f
+  [PASS] G02 第 3 輪 A→B 後一致 — commit A=ccda0407 B=ccda0407 | tree 049872be=049872be | amagi-ref ccda0407/ccda0407 | fsck A=true B=true
+  [PASS] G02 歷史完整且無多餘 merge commit — commit 數 A=13 B=13 預期=13；merge commit A=0 B=0；rev-list 完全相同=true
+
+== S01 正確／錯誤／撤銷金鑰 ==
+  [PASS] S01 正確金鑰可解密 manifest 與 bundle，明文 digest 相符 — manifest.age 4046B、object 1353B → 明文 bundle sha256=c99a3b57
+  [PASS] S01 錯誤金鑰解密安全失敗（無部分明文） — manifest → Some("age decrypt: NoMatchingKeys")；object → Some("age decrypt: NoMatchingKeys")
+  [PASS] S01 未配對裝置 Pull 被拒，repo 保持空白 — err=Some("manifest decrypt failed: age decrypt: NoMatchingKeys") head=(unborn) refs=''
+  [PASS] S01 撤銷後 C 無法解密新 manifest 與新 bundle — 撤銷前 C 可解 gen7=true；gen8 manifest → Some("age decrypt: NoMatchingKeys")；新 object → Some("age decrypt: NoMatchingKeys")；B 仍可解=true
+  [PASS] S01 （已知限制）撤銷前的舊密文 C 仍可解 — 舊 object 以含 C 的 recipients 加密，撤銷無法追回——符合企劃 §6 的聲明
+  [PASS] S01 撤銷後 B 正常 Pull — FastForwarded { from: "ccda040764581d8b62f65786d16deb7dc8481639", to: "07262e99622872e729b
+  [PASS] S01 撤銷後 A／B 仍一致 — commit A=07262e99 B=07262e99 | tree 3b039436=3b039436 | amagi-ref 07262e99/07262e99 | fsck A=true B=true
+
+== S02 密文、manifest、簽章竄改 ==
+  [PASS] S02 密文物件翻轉 1 bit → 拒絕且工作區不變 — err="ciphertext digest mismatch: object a47c8d71d4ebef55f0a7f4a4f10a4eba"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 密文物件截斷一半 → 拒絕且工作區不變 — err="ciphertext digest mismatch: object a47c8d71d4ebef55f0a7f4a4f10a4eba"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 manifest.age 標頭翻轉 1 bit → 拒絕且工作區不變 — err="manifest decrypt failed: age decrypt: InvalidHeader"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 manifest.age 內文翻轉 1 bit → 拒絕且工作區不變 — err="manifest decrypt failed: age payload: decryption error"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 改 manifest payload、保留原簽章 → 拒絕且工作區不變 — err="manifest signature verification failed"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 偽造 manifest（冒用 A 的 device_id、攻擊者金鑰簽章）＋惡意 bundle → 拒絕且工作區不變 — err="manifest signature verification failed"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 偽造 manifest（未核准的簽章者） → 拒絕且工作區不變 — err="untrusted signer: dev-evil"；HEAD／refs／status／檔案雜湊前後相同=true；殘留明文暫存=0
+  [PASS] S02 對照組：未竄改的 storage 可正常 Pull — FastForwarded { from: "07262e99622872e729b84160c65e53d5af8432bc", to: "933326235c87574c481
+  [PASS] S02 對照組 Pull 後 A／B 一致 — commit A=93332623 B=93332623 | tree 4d1596c3=4d1596c3 | amagi-ref 93332623/93332623 | fsck A=true B=true
+
+== G04 狀態判定（equal／ahead／behind；diverged、unrelated 見後段）==
+  [PASS] G04 equal — A=Some(Equal) B=Some(Equal)
+  [PASS] G04 ahead — A=Some(Ahead(1))
+  [PASS] G04 behind：Push 被拒、repo 不變 — B=Some(Behind(1)) push=RefusedBehind(1) 前後快照相同=true
+  [PASS] G04 behind → Pull fast-forward → equal — B=Some(Equal)
+
+== T02 不同專案並行 Push ==
+  [PASS] T02 B（專案二）先成功；A（專案一）被拒後重算 storage HEAD 並成功 — B=Published { generation: 1, kind: "full" } A=Published { generation: 11, kind: "incremental" } A嘗試次數=2 拒絕訊息="! 0bb23454a690d1506ed5e30fbdaf49a408d0b244:refs/heads/main [rejected] (fetch first)"
+  [PASS] T02 兩專案 manifest 皆存在且可驗證，storage 歷史線性 — 專案一 gen=Some(11) 專案二 gen=Some(1) storage commit 數=12 merge=0（預期 commit 數=12）
+  [PASS] T02 真實同時 push：恰一方成功、另一方被拒 — A=false B=true 敗方訊息="! 025958e73955b26610e432ff1d8a9efb07f832da:refs/heads/main [remote rejected] (failed to update ref)"
+  [PASS] T02 敗方重新計畫後成功；兩專案 manifest 均未遺失 — 敗方重試=Published { generation: 12, kind: "incremental" }；專案一 gen=Some(12) 專案二 gen=Some(2) storage commit 數=14 merge=0（預期 commit 數=14）
+  [PASS] T02 並行後專案一 B Pull 正常 — FastForwarded { from: "ffbf299d67926f154148607e6c97b34b7e7d282e", to: "3fb3b797366d4c42709
+  [PASS] T02 並行後專案一 A／B 一致 — commit A=3fb3b797 B=3fb3b797 | tree f53595bf=f53595bf | amagi-ref 3fb3b797/3fb3b797 | fsck A=true B=true
+
+== T01 兩裝置同時 Push 同一分支（兼 G04 diverged）==
+  [PASS] T01 B 成功；A 被拒 → 重新 fetch → 判定分歧 → 安全拒絕 — B=Published { generation: 13, kind: "incremental" } A=RefusedDiverged(1, 1) A嘗試次數=2 拒絕訊息="! 35c5c7cc0d7d0644fe7b8f1f031ded66ab390690:refs/heads/main [rejected] (fetch first)"
+  [PASS] T01 storage 只前進一代、指向 B 的 commit；A 被拒的發布未進入遠端 — manifest gen=13 target=a1abb6b2 (B=a1abb6b2)；storage commit 數=15；A 被拒 commit 35c5c7cc 存在於遠端=false
+  [PASS] T01 A 的分支、工作區、index 未被改動 — main 仍為 85900ef9；HEAD／tree／status／檔案雜湊前後相同=true
+  [PASS] G04 diverged：Pull 只 fetch 到隔離 ref、不自動合併、不覆蓋 — A=Some(Diverged(1, 1)) pull=RefusedDiverged(1, 1) refs/remotes/amagi/main=a1abb6b2（B 的 commit）工作區不變=true
+  [PASS] T01 使用者手動 merge 後：A 轉為 ahead 並可 Push，B fast-forward — A=Some(Ahead(2)) push=Published { generation: 14, kind: "incremental" } prerequisites=Some(["a1abb6b2", "3fb3b797"])
+  [PASS] T01 手動合併並同步後 A／B 一致 — commit A=49e84f5f B=49e84f5f | tree 6005240e=6005240e | amagi-ref 49e84f5f/49e84f5f | fsck A=true B=true
+  [PASS] T01 最終 commit 數符合預期（唯一的 merge commit 為使用者手動建立） — commit 數=21 預期=21
+
+== G04 unrelated（無共同歷史）==
+  [PASS] G04 unrelated：Push 與 Pull 皆拒絕，本機不被覆蓋 — U=Some(Unrelated) push=RefusedUnrelated pull=RefusedUnrelated 工作區不變=true
+
+== G01 補強：全新裝置由完整 bundle + 全部增量鏈重建 ==
+  [PASS] G01 空目錄由整條物件鏈還原 — manifest gen=14 物件鏈長度=14（1 完整 + 13 增量）
+  [PASS] G01 A 與全新還原：commit／tree／refs／fsck — commit A=49e84f5f B=49e84f5f | tree 6005240e=6005240e | amagi-ref 49e84f5f/49e84f5f | fsck A=true B=true
+  [PASS] G01 全新還原的工作區檔案雜湊與 A 一致 — wt=bbffaa23
+
+== R1 曾信任的 manifest／storage 分支消失（審查 r1 必要修正）==
+  [PASS] R1 前置：B 已信任最新 generation，分支落後一版 — A push=Published { generation: 15, kind: "incremental" }；B=Some(Behind(1))；B 可信 generation=Some(15)
+  [PASS] R1 manifest 被刪、密文物件保留（記憶體可信狀態仍在）→ Status／Pull／Push 皆於計畫前拒絕，storage 與本機不變 — status=Err("trusted state missing: 此專案曾驗證到 generation 15，但 storage 上已無 manife | pull=Err("trusted state missing: 此專案曾驗證到 generation 15，但 storage 上已無 manife | push=Err("trusted state missing: 此專案曾驗證到 generation 15，但 storage 上已無 manife | storage HEAD Some("1dace83d")→Some("1dace83d") 不變=true | 可信狀態不變=true | B 快照相同=true | 殘留暫存=0
+  [PASS] R1 manifest 被刪、密文物件保留（模擬重啟：僅剩既有 amagi ref）→ Status／Pull／Push 皆於計畫前拒絕，storage 與本機不變 — status=Err("trusted state missing: storage 上已無此專案的 manifest，但本機 refs/remotes/ | pull=Err("trusted state missing: storage 上已無此專案的 manifest，但本機 refs/remotes/ | push=Err("trusted state missing: storage 上已無此專案的 manifest，但本機 refs/remotes/ | storage HEAD Some("88385e8a")→Some("88385e8a") 不變=true | 可信狀態不變=true | B 快照相同=true | 殘留暫存=0
+  [PASS] R1 storage 分支消失（記憶體可信狀態仍在）→ Status／Pull／Push 皆於計畫前拒絕，storage 與本機不變 — status=Err("trusted state missing: storage 分支不存在，但此專案曾驗證到 generation 15；拒絕重新初 | pull=Err("trusted state missing: storage 分支不存在，但此專案曾驗證到 generation 15；拒絕重新初 | push=Err("trusted state missing: storage 分支不存在，但此專案曾驗證到 generation 15；拒絕重新初 | storage HEAD None→None 不變=true | 可信狀態不變=true | B 快照相同=true | 殘留暫存=0
+  [PASS] R1 storage 分支消失（模擬重啟：僅剩既有 amagi ref）→ Status／Pull／Push 皆於計畫前拒絕，storage 與本機不變 — status=Err("trusted state missing: storage 分支不存在，但本機 refs/remotes/amagi/main  | pull=Err("trusted state missing: storage 分支不存在，但本機 refs/remotes/amagi/main  | push=Err("trusted state missing: storage 分支不存在，但本機 refs/remotes/amagi/main  | storage HEAD None→None 不變=true | 可信狀態不變=true | B 快照相同=true | 殘留暫存=0
+  [PASS] R1 對照組：真正的 storage 未受影響，B 正常 Pull — FastForwarded { from: "49e84f5fb085ba8dced76566a3ef22854abe26f7", to: "19a28bb7fae5ddb8cec
+  [PASS] R1 對照組 Pull 後 A／B 一致 — commit A=19a28bb7 B=19a28bb7 | tree 6ab60a81=6ab60a81 | amagi-ref 19a28bb7/19a28bb7 | fsck A=true B=true
+
+== 附帶檢查（S05／S07 僅 POC 層級、非完整驗收）==
+  [PASS] S05* storage 全歷史：路徑皆在 allowlist、blob 皆為 age 密文且無明文標記、commit 訊息通用 — 掃描 blob=34 違規路徑=[] 可疑 blob=[] commit 訊息皆通用=true
+  [PASS] FSCK storage remote fsck 通過，commit 數等於成功發布次數 — git fsck --full --strict；storage commit 數=17 成功發布=17
+  [PASS] S07* 流程結束後無殘留明文暫存檔 — 殘留=[]
+
+== 彙總 ==
+  FSCK   PASS  （通過 1／失敗 0）
+  G01    PASS  （通過 8／失敗 0）
+  G02    PASS  （通過 19／失敗 0）
+  G04    PASS  （通過 6／失敗 0）
+  R1     PASS  （通過 7／失敗 0）
+  S01    PASS  （通過 7／失敗 0）
+  S02    PASS  （通過 9／失敗 0）
+  S05*   PASS  （通過 1／失敗 0）
+  S07*   PASS  （通過 1／失敗 0）
+  T01    PASS  （通過 6／失敗 0）
+  T02    PASS  （通過 6／失敗 0）
+檢查點總數 71，失敗 0，git 呼叫 2463 次；完整指令與輸出見 poc/evidence/run-1795597869-31740-run.log

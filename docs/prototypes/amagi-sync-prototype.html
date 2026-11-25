@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amagi Sync — 互動原型（模擬資料）</title>
+<style>
+:root{
+  --base:#ECEEF1;--pane:#F5F6F8;--surface:#FFFFFF;--stroke:#D5D9E0;--soft:#E6E9ED;
+  --text:#1B1E24;--t2:#565D69;--t3:#878E9A;
+  --ink:#20242E;--inkt:#FFFFFF;--focus:#4F5BD5;
+  --hover:rgba(22,28,45,.055);--sel:rgba(22,28,45,.095);
+  --up:#1D6FD0;--down:#0B8377;--ok:#3C7D52;--div:#A8610A;--fail:#C4311F;--mute:#878E9A;
+  --shadow:0 10px 32px rgba(15,20,35,.2),0 1px 3px rgba(15,20,35,.12);
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,"Courier New",monospace;
+}
+[data-theme=dark]{
+  --base:#16171A;--pane:#1C1E22;--surface:#24262B;--stroke:#363A42;--soft:#2C2F36;
+  --text:#ECEDEF;--t2:#A9AEB8;--t3:#747A87;
+  --ink:#E9EAEE;--inkt:#17181B;--focus:#9AA5FF;
+  --hover:rgba(255,255,255,.06);--sel:rgba(255,255,255,.1);
+  --up:#6FB0FF;--down:#4FD0C0;--ok:#7CC796;--div:#F0B45A;--fail:#FF8A78;--mute:#747A87;
+  --shadow:0 12px 36px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.4);
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.45 var(--ui);color:var(--text);background:var(--base);overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+.mono{font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
+.t2{color:var(--t2)}.t3{color:var(--t3)}.sm{font-size:12px}.xs{font-size:11.5px}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.c-up{--c:var(--up)}.c-down{--c:var(--down)}.c-ok{--c:var(--ok)}.c-div{--c:var(--div)}.c-fail{--c:var(--fail)}.c-mute{--c:var(--mute)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+
+/* ── 視窗骨架 ── */
+#app{display:grid;grid-template-rows:40px 1fr 26px;height:100vh}
+.titlebar{display:flex;align-items:center;gap:10px;padding-left:12px;user-select:none}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;width:196px}
+.brand svg{width:18px;height:18px;stroke:var(--focus);stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.proto{font-size:11px;font-weight:500;color:var(--div);border:1px solid color-mix(in srgb,var(--div) 45%,transparent);border-radius:3px;padding:0 5px}
+.search{flex:1;max-width:420px;margin:0 auto;position:relative}
+.search input{width:100%;height:28px;border:1px solid var(--stroke);border-radius:5px;background:var(--surface);padding:0 56px 0 30px;outline-offset:-1px}
+.search .ic{position:absolute;left:8px;top:6px;color:var(--t3)}
+.search kbd{position:absolute;right:7px;top:5px;font:11px var(--ui);color:var(--t3);border:1px solid var(--stroke);border-radius:3px;padding:0 4px}
+.tb-right{display:flex;align-items:center;gap:2px;margin-left:auto}
+.caption{display:flex;margin-left:8px}
+.caption span{width:44px;height:40px;display:grid;place-items:center;color:var(--t2)}
+.caption span:hover{background:var(--hover)}
+.caption span:last-child:hover{background:#C42B1C;color:#fff}
+.caption svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:1}
+.body{display:grid;grid-template-columns:208px 1fr;min-height:0}
+#nav{display:flex;flex-direction:column;padding:4px 6px 8px;gap:1px;min-height:0}
+.nv{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:5px;border:0;background:none;text-align:left;position:relative;cursor:default;width:100%}
+.nv:hover{background:var(--hover)}
+.nv.on{background:var(--sel);font-weight:600}
+.nv.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:2px;background:var(--ink)}
+.nv .n{margin-left:auto;font-size:11.5px;color:var(--t2);font-weight:500;font-variant-numeric:tabular-nums}
+.nv .n.att{color:var(--div);font-weight:600}
+.nlabel{font-size:11.5px;color:var(--t3);padding:14px 10px 4px}
+.nspace{flex:1}
+#main{background:var(--pane);border:1px solid var(--stroke);border-right:0;border-bottom:0;border-radius:8px 0 0 0;min-height:0;min-width:0;overflow:hidden;display:flex}
+#status{display:flex;align-items:center;gap:14px;padding:0 10px 0 16px;font-size:11.5px;color:var(--t2);border-top:1px solid var(--stroke);background:var(--base)}
+#status .sp{flex:1}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--c);display:inline-block;margin-right:6px}
+.sbtn{border:0;background:none;height:22px;padding:0 8px;border-radius:4px;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t2)}
+.sbtn:hover{background:var(--hover)}
+
+/* ── 控制項 ── */
+.btn{height:28px;padding:0 11px;border:1px solid var(--stroke);background:var(--surface);border-radius:5px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:default}
+.btn:hover{background:color-mix(in srgb,var(--surface) 92%,var(--text))}
+.btn.pri{background:var(--ink);border-color:var(--ink);color:var(--inkt);font-weight:600}
+.btn.pri:hover{background:color-mix(in srgb,var(--ink) 86%,var(--surface))}
+.btn.ghost{border-color:transparent;background:none}
+.btn.ghost:hover{background:var(--hover)}
+.btn.danger{color:var(--fail)}
+.btn.icon{width:28px;padding:0;justify-content:center}
+.btn:disabled{opacity:.42;pointer-events:none}
+.btn .n{font-size:11.5px;font-variant-numeric:tabular-nums;opacity:.75}
+.field{display:block;margin-bottom:12px}
+.field>span{display:block;font-size:12px;color:var(--t2);margin-bottom:4px}
+.inp{width:100%;height:30px;border:1px solid var(--stroke);border-bottom-color:var(--t3);border-radius:5px;background:var(--surface);padding:0 9px}
+select.inp{padding:0 6px}
+.chk{display:flex;gap:9px;align-items:flex-start;padding:4px 0}
+.chk input{margin:2px 0 0;width:15px;height:15px;accent-color:var(--ink)}
+.seg{display:inline-flex;border:1px solid var(--stroke);border-radius:5px;background:var(--surface);padding:2px;gap:2px}
+.seg button{border:0;background:none;height:22px;padding:0 9px;border-radius:3px;font-size:12px;color:var(--t2);display:inline-flex;gap:5px;align-items:center}
+.seg button:hover{background:var(--hover)}
+.seg button.on{background:var(--sel);color:var(--text);font-weight:600}
+.seg .n{font-size:11px;font-variant-numeric:tabular-nums;color:var(--t3);font-weight:500}
+.sw{appearance:none;width:36px;height:18px;border-radius:9px;border:1px solid var(--t3);background:none;position:relative;margin:0;flex:none}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:var(--t2);transition:.12s}
+.sw:checked{background:var(--ink);border-color:var(--ink)}
+.sw:checked::after{left:21px;background:var(--inkt)}
+.chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px 0 5px;border-radius:10px;font-size:11.5px;font-weight:600;color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent);white-space:nowrap}
+.chip .ic{width:13px;height:13px;stroke-width:1.7}
+.chip.c-ok,.chip.c-mute{background:none;font-weight:500;padding-left:0}
+.chip.c-ok{color:var(--t2)}.chip.c-ok .ic{color:var(--ok)}
+.tag{font-size:11px;color:var(--t2);border:1px solid var(--stroke);border-radius:3px;padding:0 4px;margin-left:6px}
+.bar{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border:1px solid color-mix(in srgb,var(--c) 28%,var(--stroke));border-left:3px solid var(--c);background:color-mix(in srgb,var(--c) 6%,var(--surface));border-radius:5px;margin-bottom:8px}
+.bar>.ic{color:var(--c);margin-top:1px}
+.bar .bx{flex:1;min-width:0}.bar b{display:block}
+.bar .btn{flex:none}
+.prog{height:3px;border-radius:2px;background:var(--soft);overflow:hidden}
+.prog i{display:block;height:100%;background:var(--ink);transition:width .25s}
+.spin{width:13px;height:13px;border:1.6px solid var(--stroke);border-top-color:var(--ink);border-radius:50%;animation:sp .7s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}.prog i{transition:none}}
+
+/* ── 偏移計 ── */
+.gauge{display:inline-grid;grid-template-columns:1fr 9px 1fr;align-items:center;width:128px;height:16px;flex:none}
+.gauge span{display:flex;align-items:center;gap:2px;font-size:11.5px;font-variant-numeric:tabular-nums;font-weight:600}
+.gauge .gl{justify-content:flex-end;color:var(--down)}
+.gauge .gr{color:var(--up)}
+.gauge i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.gauge b{font-weight:600;margin:0 3px}
+.gauge .gc{justify-self:center;width:1px;height:14px;background:var(--t3);border-radius:1px}
+.gauge.ok .gc{width:7px;height:7px;border-radius:50%;background:none;border:1.6px solid var(--ok)}
+.gauge.div .gc{width:7px;height:7px;background:var(--div);transform:rotate(45deg);border-radius:1px}
+.gauge.off,.stale .gauge{opacity:.4}
+
+/* ── 專案頁 ── */
+.list{width:376px;flex:none;display:flex;flex-direction:column;border-right:1px solid var(--stroke);min-height:0}
+.ltools{padding:10px 10px 8px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--soft)}
+.lrow{display:flex;gap:6px;align-items:center}
+.lrow .sp{flex:1}
+.lscroll{overflow:auto;flex:1;padding:4px 6px 10px}
+.grp{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t3);padding:10px 6px 4px;border:0;background:none;width:100%}
+.grp .ic{width:12px;height:12px}
+.row{display:grid;grid-template-columns:18px 20px 1fr auto;gap:6px;align-items:center;padding:7px 8px 7px 4px;border-radius:5px;position:relative}
+.row:hover{background:var(--hover)}
+.row.on{background:var(--sel)}
+.row.on::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:2px;background:var(--ink)}
+.row .ck{opacity:0;width:14px;height:14px;margin:0 0 0 4px;accent-color:var(--ink)}
+.row:hover .ck,.row .ck:checked,.list.picking .ck{opacity:1}
+.row .st{color:var(--c);display:grid;place-items:center}
+.row>div{min-width:0}
+.lscroll{overflow-x:hidden}
+.row .r1{display:flex;align-items:center;gap:8px;font-weight:600}
+.row .r2{font-size:11.5px;color:var(--t2);display:flex;gap:6px;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .rr{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
+.row .rp{position:absolute;left:8px;right:8px;bottom:1px}
+.empty{padding:40px 20px;text-align:center;color:var(--t3)}
+.detail{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--surface)}
+.dhead{padding:14px 20px 0}
+.dtitle{display:flex;align-items:center;gap:10px}
+.dtitle h1{font-size:18px;font-weight:600;margin:0}
+.dtitle .sp{flex:1}
+.dpath{color:var(--t2);margin:2px 0 12px;display:flex;gap:10px;align-items:center}
+.tabs{display:flex;gap:18px;border-bottom:1px solid var(--soft);padding:0 20px;margin-top:4px}
+.tabs button{border:0;background:none;padding:8px 0;color:var(--t2);position:relative}
+.tabs button:hover{color:var(--text)}
+.tabs button.on{color:var(--text);font-weight:600}
+.tabs button.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--ink);border-radius:1px}
+.dbody{flex:1;overflow:auto;padding:14px 20px 24px}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{font-size:11.5px;font-weight:500;color:var(--t3);text-align:left;padding:6px 10px;border-bottom:1px solid var(--stroke);white-space:nowrap}
+.tbl th,.tbl td{padding-left:8px!important;padding-right:8px!important}
+.tbl td{padding:7px 10px;border-bottom:1px solid var(--soft);vertical-align:middle;white-space:nowrap}
+.tbl tbody tr:hover{background:var(--hover)}
+.tbl tr.on{background:var(--sel)}
+.tbl tr.off td{color:var(--t3)}
+.tbl td.wrap{white-space:normal}
+.tbl .cellic{display:inline-flex;gap:6px;align-items:center}
+.tbl input[type=checkbox]{accent-color:var(--ink);width:14px;height:14px;margin:0;vertical-align:middle}
+.diff{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px}
+.diff h4{margin:0 0 6px;font-size:12px;color:var(--c);display:flex;gap:6px;align-items:center}
+.diff .col{border:1px solid var(--soft);border-top:2px solid var(--c);border-radius:5px;padding:10px 12px;min-height:90px}
+.cm{display:grid;grid-template-columns:60px 1fr auto;gap:8px;padding:4px 0;align-items:baseline}
+.cm .msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.basec{margin-top:10px;color:var(--t2);font-size:12px;display:flex;gap:8px;align-items:center}
+.opbox{border:1px solid var(--stroke);border-radius:5px;padding:10px 12px;margin-bottom:8px}
+.opbox .o1{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.opbox .o1 .sp{flex:1}
+.stages{margin:10px 0 0;padding:0;list-style:none;font-size:12px;color:var(--t3)}
+.stages li{display:flex;gap:8px;align-items:center;padding:2px 0}
+.stages li.done{color:var(--t2)}.stages li.now{color:var(--text);font-weight:600}.stages li.bad{color:var(--fail)}
+.stages .ic{width:13px;height:13px}
+.stages .pip{width:13px;height:13px;display:grid;place-items:center}
+.stages .pip::after{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.5}
+
+/* ── 一般頁面 ── */
+.page{flex:1;overflow:auto;padding:22px 30px 40px;background:var(--surface)}
+.page>.in{max-width:960px}
+.page h1{font-size:20px;font-weight:600;margin:0 0 2px}
+.page .lead{color:var(--t2);margin:0 0 18px;max-width:640px}
+.phead{display:flex;align-items:flex-start;gap:12px}.phead .sp{flex:1}
+.sec{margin:22px 0 8px;font-size:13px;font-weight:600}
+.group{border:1px solid var(--stroke);border-radius:6px;overflow:hidden}
+.item{display:flex;align-items:center;gap:14px;padding:10px 14px;border-bottom:1px solid var(--soft);min-height:48px}
+.item:last-child{border-bottom:0}
+.item .ix{flex:1;min-width:0}.item .ix small{display:block;color:var(--t2);font-size:12px}
+.item>.ic{color:var(--t2)}
+.fp{font-family:var(--mono);font-size:12.5px;letter-spacing:.04em;background:var(--pane);border:1px solid var(--soft);border-radius:4px;padding:2px 7px}
+.meter{height:10px;border-radius:5px;background:var(--soft);display:flex;overflow:hidden;position:relative}
+.meter i{height:100%;display:block;border-right:1px solid var(--surface)}
+.cap-legend{display:flex;gap:16px;font-size:12px;color:var(--t2);margin-top:8px;flex-wrap:wrap}
+.mini{height:5px;width:120px;border-radius:3px;background:var(--soft);overflow:hidden;display:inline-block;vertical-align:middle;margin-right:8px}
+.mini i{display:block;height:100%;background:var(--t2)}
+.mini.warn i{background:var(--div)}
+
+/* ── 浮層 ── */
+#flyout .menu{position:fixed;min-width:230px;background:var(--surface);border:1px solid var(--stroke);border-radius:7px;box-shadow:var(--shadow);padding:4px;z-index:50}
+.mi{display:flex;gap:10px;align-items:center;width:100%;height:32px;padding:0 10px;border:0;background:none;border-radius:4px;text-align:left}
+.mi:hover{background:var(--hover)}
+.mi.danger{color:var(--fail)}
+.mi .k{margin-left:auto;font-size:11.5px;color:var(--t3)}
+.msep{height:1px;background:var(--soft);margin:4px 0}
+.mlabel{font-size:11px;color:var(--div);padding:6px 10px 2px}
+.ops{position:fixed;right:10px;bottom:34px;width:380px;max-height:60vh;overflow:auto;background:var(--surface);border:1px solid var(--stroke);border-radius:8px;box-shadow:var(--shadow);z-index:40;padding:12px 14px}
+.ops h3{margin:0 0 8px;font-size:13px}
+.opi{padding:9px 0;border-top:1px solid var(--soft)}
+.opi .o1{display:flex;gap:8px;align-items:center}
+.opi .o1 .sp{flex:1}
+#dialog .ov,#onboard .ov{position:fixed;inset:0;background:rgba(10,12,18,.36);display:grid;place-items:center;z-index:60}
+.dlg{width:540px;max-width:calc(100vw - 40px);max-height:calc(100vh - 60px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--stroke);border-radius:8px;box-shadow:var(--shadow)}
+.dlg.wide{width:720px}
+.dlg header{padding:18px 22px 4px;font-size:16px;font-weight:600;display:flex;gap:10px;align-items:center}
+.dlg .db{padding:8px 22px 18px;overflow:auto}
+.dlg .db p{margin:6px 0 10px;color:var(--t2)}
+.dlg footer{display:flex;gap:8px;justify-content:flex-end;padding:12px 22px;background:var(--pane);border-top:1px solid var(--soft);border-radius:0 0 8px 8px}
+.dlg footer .sp{flex:1}
+.steps{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--t3);margin:2px 0 12px}
+.steps b{color:var(--text)}
+.pick{border:1px solid var(--stroke);border-radius:6px;overflow:hidden}
+.pk{display:flex;gap:10px;align-items:center;padding:9px 12px;border:0;border-bottom:1px solid var(--soft);background:none;width:100%;text-align:left}
+.pk:last-child{border-bottom:0}
+.pk:hover{background:var(--hover)}
+.pk.on{background:var(--sel)}
+.pk .ix{flex:1}.pk small{display:block;color:var(--t2);font-size:12px}
+.cl{list-style:none;margin:8px 0;padding:0}
+.cl li{display:flex;gap:9px;align-items:flex-start;padding:5px 0}
+.cl .ic{color:var(--c);margin-top:1px}
+.guide{counter-reset:g;list-style:none;margin:12px 0 0;padding:0}
+.guide li{counter-increment:g;display:grid;grid-template-columns:24px 1fr auto;gap:10px;padding:10px 0;border-top:1px solid var(--soft);align-items:start}
+.guide li::before{content:counter(g);width:22px;height:22px;border-radius:50%;border:1px solid var(--stroke);display:grid;place-items:center;font-size:12px;font-weight:600}
+.guide li.done::before{content:"✓";background:var(--ok);border-color:var(--ok);color:#fff}
+.guide li.wait{opacity:.5}
+.guide small{display:block;color:var(--t2)}
+.graph{background:var(--pane);border:1px solid var(--soft);border-radius:6px;padding:8px 12px}
+.graph text{font:11.5px var(--ui);fill:var(--t2)}
+#toasts{position:fixed;right:14px;bottom:40px;display:flex;flex-direction:column;gap:8px;z-index:80;align-items:flex-end}
+.toast{display:flex;gap:10px;align-items:flex-start;max-width:420px;padding:10px 14px;background:var(--surface);border:1px solid var(--stroke);border-left:3px solid var(--c);border-radius:6px;box-shadow:var(--shadow)}
+.toast .ic{color:var(--c);margin-top:1px}
+/* ── 首次啟動 ── */
+#onboard .ov{background:var(--base)}
+.ob{width:820px;max-width:calc(100vw - 40px);height:540px;max-height:calc(100vh - 40px);display:grid;grid-template-columns:230px 1fr;background:var(--surface);border:1px solid var(--stroke);border-radius:8px;box-shadow:var(--shadow);overflow:hidden}
+.ob aside{background:var(--pane);border-right:1px solid var(--soft);padding:22px 18px}
+.ob aside ol{list-style:none;padding:0;margin:22px 0 0}
+.ob aside li{display:flex;gap:10px;align-items:center;padding:7px 0;color:var(--t3)}
+.ob aside li i{width:18px;height:18px;border-radius:50%;border:1px solid var(--stroke);display:grid;place-items:center;font-style:normal;font-size:11px}
+.ob aside li.now{color:var(--text);font-weight:600}.ob aside li.now i{background:var(--ink);border-color:var(--ink);color:var(--inkt)}
+.ob aside li.done{color:var(--t2)}.ob aside li.done i{border-color:var(--ok);color:var(--ok)}
+.ob section{display:flex;flex-direction:column;min-height:0}
+.ob .oc{flex:1;overflow:auto;padding:28px 32px 10px}
+.ob h2{font-size:20px;font-weight:600;margin:0 0 6px}
+.ob .oc>p{color:var(--t2);margin:0 0 18px}
+.ob footer{display:flex;gap:8px;padding:14px 32px;border-top:1px solid var(--soft)}
+.ob footer .sp{flex:1}
+.choice{display:flex;gap:12px;align-items:flex-start;width:100%;text-align:left;padding:14px;border:1px solid var(--stroke);border-radius:6px;background:none;margin-bottom:10px}
+.choice:hover{background:var(--hover)}
+.choice.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.choice small{display:block;color:var(--t2);margin-top:2px}
+.rk{font-family:var(--mono);font-size:13px;line-height:1.9;background:var(--pane);border:1px dashed var(--stroke);border-radius:6px;padding:12px 14px;letter-spacing:.05em;word-break:break-all}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="titlebar">
+    <div class="brand"><svg viewBox="0 0 18 18"><path d="M1.5 14.5 7 5l3 5"/><path d="M8 14.5 12 8l4.5 6.5"/></svg>Amagi Sync <span class="proto" title="所有資料皆為模擬，不會存取任何真實專案">原型</span></div>
+    <div class="search"><svg class="ic" viewBox="0 0 16 16"><path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM11 11l3 3"/></svg><input id="q" placeholder="搜尋專案、分支或路徑" autocomplete="off"><kbd>Ctrl K</kbd></div>
+    <div class="tb-right">
+      <button class="btn ghost" data-act="menu" data-m="scn">原型情境</button>
+      <button class="btn ghost icon" data-act="theme" title="切換深色／淺色" id="themeBtn"></button>
+      <div class="caption" aria-hidden="true">
+        <span><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></span>
+        <span><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg></span>
+        <span><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span>
+      </div>
+    </div>
+  </header>
+  <div class="body"><nav id="nav"></nav><main id="main"></main></div>
+  <footer id="status"></footer>
+</div>
+<div id="flyout"></div><div id="dialog"></div><div id="onboard"></div><div id="toasts"></div>
+<script>
+/* Amagi Sync 互動原型 —— 全部為模擬資料，不呼叫任何後端、不讀取任何本機檔案、不對外連線。 */
+'use strict';
+const I={up:'M8 13V3M4 7l4-4 4 4',down:'M8 3v10M4 9l4 4 4-4',fetch:'M13 8a5 5 0 1 1-1.5-3.5M13 3v2.5h-2.5',check:'M3.5 8.5l3 3 6-7',x:'M4 4l8 8M12 4l-8 8',
+warn:'M8 2.5l6 10.5H2L8 2.5zM8 7v3M8 11.7v.1',info:'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 7.5V11M8 5.2v.1',plus:'M8 3v10M3 8h10',more:'M3.5 8h.1M8 8h.1M12.5 8h.1',
+folder:'M2 4.5h4l1.5 1.5H14v6.5H2z',history:'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.5V8l2.5 1.5',device:'M2.5 3.5h11v7h-11zM6 13.5h4M8 10.5v3',
+vault:'M2.5 3h11v10h-11zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 6V4.8M10 8h1.2',key:'M9.8 8.6a3.1 3.1 0 1 0-2.4-2.4L2.5 11.1v2.4h2.4v-1.6h1.6v-1.6h1.3zM10.6 5.4h.1',
+gear:'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2',
+sun:'M8 10.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1',
+moon:'M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z',copy:'M5.5 5.5h7v8h-7zM3.5 10.5v-8h7',chev:'M6 3.5l4.5 4.5L6 12.5',chevd:'M3.5 6l4.5 4.5L12.5 6',
+branch:'M5 5v6M5 5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM5 14a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM11 7a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM11 7c0 2.5-6 1.5-6 4',
+lock:'M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2',offline:'M2 2l12 12M4.6 11.5h6.9M12.9 10.6a2.5 2.5 0 0 0-.8-4A4 4 0 0 0 6.2 4.4M4.3 6.6a2.6 2.6 0 0 0 .3 4.9',
+diverge:'M8 14V9M8 9L4 5V2.5M8 9l4-4V2.5',block:'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM3.8 3.8l8.4 8.4',ext:'M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5',
+trash:'M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.5 9h6l.5-9',layers:'M8 2l6 3-6 3-6-3 6-3zM2 8l6 3 6-3M2 11l6 3 6-3',shield:'M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4l5-2zM5.8 8.2l1.6 1.6 3-3.4'};
+const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 16 16" aria-hidden="true"><path d="${I[n]}"/></svg>`;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let seed=20261125;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const hex=n=>Array.from({length:n},()=>'0123456789abcdef'[Math.floor(rnd()*16)]).join('');
+const sha=()=>hex(7);
+const uuid=()=>`${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
+const ME='公司桌機',OTHER='家中桌機';
+
+/* ── 模擬資料 ── */
+const B=(n,a,b,o={})=>{const l=sha();return Object.assign({n,a,b,on:true,cur:false,l,v:(a||b)?sha():l,dev:OTHER,t:'昨天 23:41'},o)};
+const mk=(name,group,path,branches,o={})=>Object.assign({id:name,name,group,path,uuid:uuid(),branches,dirty:null,block:null,fail:null,op:null,checked:'2 分鐘前',size:10,max:4,full:1,inc:12,since:'2026-10-06'},o);
+const P=[
+ mk('atlas-api','工作','D:\\work\\atlas\\atlas-api',[B('develop',3,0,{cur:true}),B('main',0,0),B('feature/rate-limit',1,0,{isNew:true,v:null,dev:'—',t:'—'}),B('spike/grpc',0,0,{on:false,v:null,dev:'—',t:'—'})],{dirty:{m:2,u:1},size:38.2,max:21.4,full:2,inc:41}),
+ mk('atlas-web','工作','D:\\work\\atlas\\atlas-web',[B('develop',0,5,{cur:true}),B('main',0,0)],{size:64.7,max:33.0,full:2,inc:58}),
+ mk('ledger-core','工作','D:\\work\\ledger-core',[B('main',0,0,{cur:true}),B('release/2.4',0,0)],{size:22.1,max:12.6,full:1,inc:19,reveal:{br:'main',n:2}}),
+ mk('kite-engine','工作','D:\\work\\kite-engine',[B('main',4,0,{cur:true})],{size:142.5,max:84.3,full:2,inc:27,failOnce:true,fail:{msg:'上傳途中連線中斷。保管庫仍停在上一個版本，沒有發布任何不完整的內容。',t:'今天 09:12'}}),
+ mk('paper-trail','工作','D:\\work\\paper-trail',[B('main',2,0,{cur:true,v:null,isNew:true,dev:'—',t:'—'})],{size:0,max:0,full:0,inc:0,checked:'—',block:{kind:'Git LFS',msg:'此專案使用 Git LFS。第一版不會同步 LFS 物件；為避免另一台裝置取得不完整的內容，已停止同步此專案。'}}),
+ mk('harbor-notes','個人','D:\\dev\\harbor-notes',[B('main',2,3,{cur:true})],{size:6.3,max:3.1,full:1,inc:34}),
+ mk('lumen-docs','個人','D:\\dev\\lumen-docs',[B('main',0,1,{cur:true})],{dirty:{m:1,u:0},size:18.9,max:9.2,full:1,inc:22}),
+ mk('tide-scripts','個人','D:\\dev\\tide-scripts',[B('main',0,0,{cur:true})],{size:1.4,max:0.9,full:1,inc:8}),
+ mk('quill-site','個人','D:\\dev\\quill-site',[B('main',0,0,{cur:true}),B('redesign',0,0)],{size:27.5,max:14.8,full:1,inc:16}),
+];
+const DEV=[
+ {id:'d1',name:ME,host:'DESK-OFFICE',me:true,fp:'7K2M-QX4T-9FDA-L3VP',added:'2026-10-02',last:'現在',st:'ok'},
+ {id:'d2',name:OTHER,host:'HOME-TOWER',fp:'B8RN-2HWC-KM5E-T6YJ',added:'2026-10-02',last:'昨天 23:41',st:'ok'},
+ {id:'d3',name:'舊筆電',host:'NB-2019',fp:'D4GS-8PLA-X2ZQ-N7CU',added:'2026-10-05',last:'2026-10-19',st:'revoked'},
+];
+let PEND=[{name:'掌機',host:'ALLY-X',fp:'M3VT-6QKD-R9BH-W2FE',t:'今天 10:26'}];
+const MSG=['feat(api): 新增速率限制中介層','fix: 修正分頁游標在空結果時的錯誤','refactor: 抽出共用的重試策略','docs: 更新部署說明','test: 補上權杖過期的整合測試','chore: 升級相依套件','feat(ui): 清單支援鍵盤操作','fix: 處理時區換日的邊界情況','perf: 快取設定讀取結果','feat: 匯出報表加入篩選條件','fix: 匯入時保留原始換行','refactor: 整理設定載入流程'];
+const WHEN=['今天 10:18','今天 09:40','昨天 22:57','昨天 21:30','昨天 18:05','11/23 16:42','11/23 11:20','11/22 20:14'];
+let mi=0;const fake=n=>Array.from({length:n},(_, i)=>({s:sha(),m:MSG[(mi++)%MSG.length],t:WHEN[Math.min(i,WHEN.length-1)]}));
+const cms=b=>{if(!b._c||b._c.a!==b.a||b._c.b!==b.b)b._c={a:b.a,b:b.b,up:fake(b.a),down:fake(b.b)};return b._c};
+let H=[
+ {t:'今天 09:12',pid:'kite-engine',br:'main',type:'push',dev:ME,base:sha(),target:sha(),size:'—',res:'fail',n:4,msg:'上傳途中連線中斷，未發布任何內容。'},
+ {t:'今天 08:51',pid:'atlas-api',br:'develop',type:'pull',dev:ME,base:sha(),target:sha(),size:'412 KB',res:'ok',n:6,msg:'已套用 6 個提交（fast-forward）。'},
+ {t:'今天 08:50',pid:'ledger-core',br:'main',type:'fetch',dev:ME,base:'—',target:'—',size:'—',res:'ok',n:0,msg:'沒有新的變更。'},
+ {t:'昨天 23:41',pid:'atlas-api',br:'develop',type:'push',dev:OTHER,base:sha(),target:sha(),size:'412 KB',res:'ok',n:6,msg:'已上傳 6 個提交。'},
+ {t:'昨天 23:40',pid:'atlas-web',br:'develop',type:'push',dev:OTHER,base:sha(),target:sha(),size:'1.8 MB',res:'ok',n:5,msg:'已上傳 5 個提交。'},
+ {t:'昨天 23:38',pid:'harbor-notes',br:'main',type:'push',dev:OTHER,base:sha(),target:sha(),size:'96 KB',res:'ok',n:3,msg:'已上傳 3 個提交。'},
+ {t:'昨天 19:02',pid:'lumen-docs',br:'main',type:'pull',dev:ME,base:sha(),target:sha(),size:'—',res:'block',n:0,msg:'工作區有未提交的變更，已阻止套用；本機內容未變更。'},
+ {t:'昨天 18:30',pid:'quill-site',br:'redesign',type:'push',dev:ME,base:sha(),target:sha(),size:'2.3 MB',res:'ok',n:9,msg:'已上傳 9 個提交。'},
+ {t:'11/23 17:15',pid:'paper-trail',br:'main',type:'push',dev:ME,base:'—',target:'—',size:'—',res:'block',n:0,msg:'偵測到 Git LFS，第一版不支援，已停止。'},
+ {t:'11/23 12:08',pid:'tide-scripts',br:'main',type:'push',dev:ME,base:sha(),target:sha(),size:'18 KB',res:'ok',n:1,msg:'已上傳 1 個提交。'},
+].map(h=>Object.assign(h,{opId:'op-'+hex(12)}));
+
+/* ── 狀態 ── */
+const S={page:'projects',sel:'atlas-api',tab:'branches',br:null,filter:'all',q:'',checked:new Set(),collapsed:{},theme:'light',
+ offline:false,raceNext:false,unverified:false,opsOpen:false,opDetail:false,menu:null,dlg:null,ob:null,hf:{type:'all',res:'all',pid:'all'},vtab:'conn',recBackup:'2026-10-02'};
+const OPS=[];let opN=0;
+const ST={ok:{l:'已同步',i:'check',c:'ok'},up:{l:'待上傳',i:'up',c:'up'},down:{l:'待下載',i:'down',c:'down'},div:{l:'版本分歧',i:'diverge',c:'div'},fail:{l:'同步失敗',i:'x',c:'fail'},
+ block:{l:'無法同步',i:'block',c:'mute'},neu:{l:'尚未發布',i:'up',c:'up'},unrel:{l:'無共同歷史',i:'diverge',c:'div'},off:{l:'未納入同步',i:'block',c:'mute'}};
+const TYPE={push:'Push',pull:'Pull',fetch:'Fetch'};
+const bst=b=>!b.on?'off':b.unrel?'unrel':b.isNew?'neu':(b.a&&b.b)?'div':b.a?'up':b.b?'down':'ok';
+const on=p=>p.branches.filter(b=>b.on);
+function pst(p){if(p.block)return'block';if(p.fail)return'fail';const s=on(p).map(bst);
+ return s.some(x=>x==='div'||x==='unrel')?'div':s.includes('down')?'down':s.some(x=>x==='up'||x==='neu')?'up':'ok'}
+const cur=p=>p.branches.find(b=>b.cur);
+const proj=id=>P.find(p=>p.id===id);
+const chip=(k,extra='')=>`<span class="chip c-${ST[k].c}">${ic(ST[k].i)}${ST[k].l}${extra}</span>`;
+function gauge(b,k){const d=n=>'<i></i>'.repeat(Math.min(n,5));const a=b.isNew?b.a:b.a,v=b.b;
+ return `<span class="gauge ${k}" title="保管庫較新 ${v}｜本機較新 ${a}"><span class="gl">${v?`<b>${v}</b>`:''}${d(v)}</span><span class="gc"></span><span class="gr">${d(a)}${a?`<b>${a}</b>`:''}</span></span>`}
+function toast(msg,c='ok'){const e=document.createElement('div');e.className='toast c-'+c;e.innerHTML=ic(c==='ok'?'check':c==='fail'?'x':c==='div'?'warn':'info')+`<div>${msg}</div>`;$('#toasts').append(e);setTimeout(()=>e.remove(),5200)}
+
+/* ── 可否執行（批次與單一操作共用同一套判斷） ── */
+function can(p,type){
+ if(p.op)return{ok:false,why:'另一個作業進行中'};
+ if(p.block)return{ok:false,why:`不支援：${p.block.kind}`,k:'block'};
+ if(S.offline)return{ok:false,why:'目前離線',k:'offline'};
+ const s=on(p).map(bst);
+ if(type==='fetch')return{ok:true};
+ if(type==='push'){
+  if(S.unverified)return{ok:false,why:'無法確認保管庫為 Private，已停止上傳',k:'unverified'};
+  if(s.some(x=>x==='div'||x==='unrel'))return{ok:false,why:'版本分歧，需先處理',k:'div'};
+  if(!s.some(x=>x==='up'||x==='neu'))return s.includes('down')?{ok:false,why:'保管庫較新，需先 Pull',k:'behind'}:{ok:false,why:'沒有待上傳的提交',k:'none'};
+  return{ok:true,note:[s.includes('neu')?'含首次發布的分支':'',p.dirty?'未提交的變更不會上傳':''].filter(Boolean).join('；'),first:s.includes('neu'),dirty:!!p.dirty}}
+ if(s.some(x=>x==='div'||x==='unrel'))return{ok:false,why:'版本分歧，只能先 Fetch',k:'div'};
+ if(!s.includes('down'))return{ok:false,why:'已是最新',k:'none'};
+ if(p.dirty)return{ok:false,why:'工作區有未提交的變更',k:'dirty'};
+ return{ok:true}}
+
+/* ── 同步作業（模擬） ── */
+const STAGES={push:['檢查保管庫的最新狀態','打包已提交的版本','加密','上傳','確認保管庫已收到'],pull:['檢查保管庫的最新狀態','下載','解密並驗證完整性','套用到分支（fast-forward）'],fetch:['檢查保管庫的最新狀態','下載並驗證','更新 amagi/* 參照']};
+function startOp(p,type,done,quiet){
+ const op={id:++opN,opId:'op-'+hex(12),pid:p.id,type,si:0,pct:0,st:'run',msg:'',done,quiet};OPS.unshift(op);p.op=op;render();
+ op.timer=setInterval(()=>{op.pct+=38+rnd()*34;
+  if(op.pct>=100){const f=failAt(p,op);if(f)return finish(p,op,f);op.si++;op.pct=0;if(op.si>=STAGES[type].length)return finish(p,op,null)}
+  render()},240)}
+function failAt(p,op){
+ if(S.offline&&op.si===0)return{st:'fail',msg:'無法連線到保管庫。本機內容未變更。'};
+ if(op.type==='push'&&op.si===3&&p.failOnce){p.failOnce=false;return{st:'fail',msg:'上傳途中連線中斷。保管庫仍停在上一個版本，沒有發布任何不完整的內容。'}}
+ if(op.type==='push'&&op.si===3&&S.raceNext){S.raceNext=false;return{st:'block',race:true}}
+ return null}
+function finish(p,op,f){
+ clearInterval(op.timer);p.op=null;const c=cur(p);let n=0,brs=[],base=c.v||'—',target=c.l,size='—';
+ if(f){op.st=f.st;op.msg=f.msg;op.failSi=op.si;
+  if(f.race){const b=on(p).find(x=>x.a>0)||c;b.b+=2;b.v=sha();b.isNew=false;b.dev=OTHER;b.t='剛剛';brs=[b.n];
+   op.msg=`另一台裝置（${OTHER}）剛好先發布了新版本，這次上傳已安全取消，沒有覆蓋任何內容。重新檢查後，${b.n} 現在是「版本分歧」。`}
+  else p.fail={msg:f.msg,t:'剛剛'};
+ }else{op.st='ok';p.checked='剛剛';
+  if(op.type==='push'){on(p).forEach(b=>{if(b.a>0&&!b.b){n+=b.a;brs.push(b.n);b.a=0;b.v=b.l;b.isNew=false;b.dev=ME;b.t='剛剛'}});p.fail=null;size=(n*0.14+0.05).toFixed(2)+' MB';p.inc+=brs.length;p.size+=n*0.14;op.msg=`已上傳 ${n} 個提交，並確認保管庫已收到。`}
+  else if(op.type==='pull'){on(p).forEach(b=>{if(b.b>0&&!b.a){n+=b.b;brs.push(b.n);b.b=0;b.l=b.v;b.fetched=false}});size=(n*0.14+0.05).toFixed(2)+' MB';op.msg=`已套用 ${n} 個提交（fast-forward），工作區已更新。`}
+  else{if(p.reveal){const b=p.branches.find(x=>x.n===p.reveal.br);b.b+=p.reveal.n;b.v=sha();b.dev=OTHER;b.t='今天 10:31';n=p.reveal.n;brs=[b.n];p.reveal=null;op.msg=`發現 ${n} 個新提交（${b.n}），已下載到 amagi/${b.n}，尚未套用。`}
+   else op.msg='沒有新的變更。';on(p).forEach(b=>{if(b.b)b.fetched=true})}}
+ H.unshift({t:'剛剛',pid:p.id,br:brs.join(', ')||c.n,type:op.type,dev:ME,base,target,size,res:op.st,n,msg:op.msg,opId:op.opId});
+ if(!op.quiet)toast(`<b>${esc(p.name)} · ${TYPE[op.type]}</b><br>${esc(op.msg)}`,op.st==='ok'?'ok':op.st==='fail'?'fail':'div');
+ render();op.done&&op.done(op)}
+
+/* ── 導覽與狀態列 ── */
+function navHTML(){const att=P.filter(p=>['div','fail'].includes(pst(p))).length;
+ const it=(k,i,l,n='',cls='')=>`<button class="nv ${S.page===k?'on':''}" data-act="nav" data-p="${k}">${ic(i)}${l}${n!==''?`<span class="n ${cls}">${n}</span>`:''}</button>`;
+ return it('projects','layers','專案',att?att+' 需處理':P.length,att?'att':'')+it('history','history','同步紀錄')+
+ `<div class="nlabel">安全與儲存</div>`+it('devices','device','裝置',PEND.length?PEND.length+' 待核准':'',PEND.length?'att':'')+it('vault','vault','保管庫',S.unverified?'需處理':'',S.unverified?'att':'')+it('keys','key','金鑰與復原')+
+ `<div class="nspace"></div>`+it('settings','gear','設定')}
+function statusHTML(){const run=OPS.filter(o=>o.st==='run');
+ const v=S.offline?`<span class="c-mute"><i class="dot"></i>離線 · 顯示的是上次確認時的狀態</span>`:S.unverified?`<span class="c-fail"><i class="dot"></i>無法確認保管庫為 Private · 已停止上傳</span>`:`<span class="c-ok"><i class="dot"></i>保管庫已連線 · Private 已驗證</span>`;
+ return `${v}<span>此裝置：${ME}（DESK-OFFICE）</span><span class="sp"></span><button class="sbtn" data-act="ops">${run.length?'<span class="spin"></span>'+run.length+' 個作業進行中':ic('history')+'作業'}</button>`}
+
+/* ── 專案頁 ── */
+function listHTML(){
+ const q=S.q.trim().toLowerCase();const cnt={all:P.length,up:0,down:0,div:0,err:0};
+ P.forEach(p=>{const s=pst(p);if(s==='up')cnt.up++;if(s==='down')cnt.down++;if(s==='div')cnt.div++;if(s==='fail'||s==='block')cnt.err++});
+ const match=p=>{const s=pst(p);const f=S.filter;if(f==='err'?!(s==='fail'||s==='block'):f!=='all'&&s!==f)return false;
+  return !q||(p.name+p.path+p.branches.map(b=>b.n).join(' ')).toLowerCase().includes(q)};
+ const fl=[['all','全部'],['up','待上傳'],['down','待下載'],['div','分歧'],['err','異常']];
+ const sel=S.checked.size;let rows='';
+ for(const g of ['工作','個人']){const ps=P.filter(p=>p.group===g&&match(p));if(!ps.length)continue;const col=S.collapsed[g];
+  rows+=`<button class="grp" data-act="grp" data-g="${g}">${ic(col?'chev':'chevd')}${g} · ${ps.length}</button>`;if(col)continue;
+  rows+=ps.map(p=>{const s=pst(p),b=cur(p),k=bst(b);const others=on(p).filter(x=>!x.cur&&bst(x)!=='ok').length;
+   return `<div class="row ${S.sel===p.id?'on':''} ${S.offline?'stale':''}" data-act="sel" data-id="${p.id}">
+   <input type="checkbox" class="ck" data-act="chk" data-id="${p.id}" ${S.checked.has(p.id)?'checked':''} aria-label="選取 ${p.name}">
+   <span class="st c-${ST[s].c}">${p.op?'<span class="spin"></span>':ic(ST[s].i)}</span>
+   <div><div class="r1">${esc(p.name)}${s!=='ok'?chip(s):''}</div><div class="r2"><span class="mono">${esc(b.n)}</span>${p.dirty?'<span title="有未提交的變更">· 未提交 '+(p.dirty.m+p.dirty.u)+'</span>':''}${others?`<span>· 另 ${others} 個分支有差異</span>`:''}</div></div>
+   <div class="rr">${p.block?'<span class="xs t3">'+p.block.kind+'</span>':gauge(b,k)}<span class="xs t3">${p.op?TYPE[p.op.type]+' 進行中':S.offline?'未確認 · '+p.checked:p.checked}</span></div>
+   ${p.op?`<div class="rp prog"><i style="width:${opPct(p.op)}%"></i></div>`:''}</div>`}).join('')}
+ return `<section class="list ${sel?'picking':''}"><div class="ltools">
+  <div class="lrow"><div class="seg">${fl.map(([k,l])=>`<button class="${S.filter===k?'on':''}" data-act="filter" data-f="${k}">${l}<span class="n">${cnt[k]}</span></button>`).join('')}</div></div>
+  <div class="lrow">${sel?`<span class="sm"><b>已選 ${sel} 個</b></span>`:''}
+   <button class="btn" data-act="batch" data-t="fetch" title="檢查保管庫是否有新版本，不改動工作區">${ic('fetch')}Fetch${sel?'':' 全部'}</button>
+   <button class="btn" data-act="batch" data-t="pull">${ic('down')}Pull${sel?'':' 全部'}</button>
+   <button class="btn" data-act="batch" data-t="push">${ic('up')}Push${sel?'':' 全部'}</button>
+   <span class="sp"></span>${sel?`<button class="btn ghost" data-act="unchk">取消選取</button>`:`<button class="btn icon" data-act="add" title="新增專案">${ic('plus')}</button>`}</div></div>
+  <div class="lscroll" data-scroll="list">${rows||`<div class="empty">沒有符合條件的專案</div>`}</div></section>`}
+const opPct=o=>Math.min(100,Math.round((o.si+Math.min(o.pct,100)/100)/STAGES[o.type].length*100));
+function stagesHTML(o){return `<ul class="stages">${STAGES[o.type].map((s,i)=>{const bad=o.st!=='run'&&o.st!=='ok'&&i===o.failSi;const done=o.st==='ok'||i<(o.st==='run'?o.si:o.failSi);const now=o.st==='run'&&i===o.si;
+ return `<li class="${bad?'bad':done?'done':now?'now':''}">${bad?ic('x'):done?ic('check'):now?'<span class="spin"></span>':'<span class="pip"></span>'}${s}</li>`}).join('')}</ul>`}
+
+function detailHTML(){const p=proj(S.sel);if(!p)return `<section class="detail"><div class="empty">選取左側的專案以檢視詳細資訊</div></section>`;
+ const s=pst(p),c=cur(p);const pri=s==='up'?'push':s==='down'?'pull':'';
+ const b3=(t,i)=>`<button class="btn ${pri===t?'pri':''}" data-act="${t}" data-id="${p.id}" ${p.op||p.block?'disabled':''}>${ic(i)}${TYPE[t]}</button>`;
+ let bars='';
+ if(p.op){const o=p.op;bars+=`<div class="opbox"><div class="o1"><span class="spin"></span><b>${TYPE[o.type]} 進行中</b><span class="t2">${STAGES[o.type][o.si]}…</span><span class="sp"></span><button class="btn ghost" data-act="opDetail">${S.opDetail?'隱藏步驟':'顯示步驟'}</button></div><div class="prog"><i style="width:${opPct(o)}%"></i></div>${S.opDetail?stagesHTML(o):''}</div>`}
+ if(S.offline)bars+=`<div class="bar c-mute">${ic('offline')}<div class="bx"><b>離線中</b>以下是「${p.checked}」確認時的狀態，保管庫可能已有更新的版本。</div></div>`;
+ if(p.block)bars+=`<div class="bar c-mute">${ic('block')}<div class="bx"><b>無法同步：${p.block.kind}</b>${p.block.msg}</div><button class="btn" data-act="dlg" data-k="blockInfo">了解原因</button></div>`;
+ if(p.fail)bars+=`<div class="bar c-fail">${ic('x')}<div class="bx"><b>上次 Push 沒有完成（${p.fail.t}）</b>${p.fail.msg}</div><button class="btn pri" data-act="push" data-id="${p.id}" ${p.op?'disabled':''}>重試</button></div>`;
+ if(s==='div'){const d=on(p).find(b=>['div','unrel'].includes(bst(b)));bars+=`<div class="bar c-div">${ic('diverge')}<div class="bx"><b>版本分歧：${esc(d.n)}</b>本機有 ${d.a} 個、保管庫有 ${d.b} 個彼此沒有的提交。Amagi Sync 不會自動合併，也不會覆蓋任何一邊。</div><button class="btn pri" data-act="diverge" data-id="${p.id}">處理分歧</button></div>`}
+ if(p.dirty)bars+=`<div class="bar c-mute">${ic('info')}<div class="bx"><b>工作區有未提交的變更</b>已修改 ${p.dirty.m} 個${p.dirty.u?`、未追蹤 ${p.dirty.u} 個`:''}檔案。只有已提交的版本會同步；Pull 需要工作區乾淨才能套用。</div><button class="btn ghost" data-act="proto" data-k="clean" data-id="${p.id}" title="原型專用">模擬：已提交</button></div>`;
+ const tabs=[['branches','分支'],['diff','提交差異'],['log','紀錄'],['cfg','專案設定']];
+ return `<section class="detail"><div class="dhead"><div class="dtitle"><h1>${esc(p.name)}</h1>${chip(s)}<span class="sp"></span>${b3('fetch','fetch')}${b3('pull','down')}${b3('push','up')}<button class="btn icon ghost" data-act="menu" data-m="proj" title="更多">${ic('more')}</button></div>
+  <div class="dpath"><span class="mono">${esc(p.path)}</span><span class="t3">·</span><span class="cellic">${ic('branch')}<span class="mono">${esc(c.n)}</span></span><span class="t3">· 上次確認 ${p.checked}</span></div>${bars}</div>
+  <div class="tabs">${tabs.map(([k,l])=>`<button class="${S.tab===k?'on':''}" data-act="tab" data-t="${k}">${l}</button>`).join('')}</div>
+  <div class="dbody" data-scroll="detail">${({branches:tabBranches,diff:tabDiff,log:tabLog,cfg:tabCfg})[S.tab](p)}</div></section>`}
+function tabBranches(p){return `<table class="tbl"><thead><tr><th title="納入同步">同步</th><th>分支</th><th style="text-align:center">保管庫較新 ｜ 本機較新</th><th>狀態</th><th>本機</th><th>保管庫</th><th>保管庫版本來自</th></tr></thead><tbody>${p.branches.map(b=>{const k=bst(b);
+  return `<tr class="${b.on?'':'off'}" data-act="brOpen" data-n="${esc(b.n)}"><td><input type="checkbox" data-act="brOn" data-n="${esc(b.n)}" ${b.on?'checked':''} aria-label="同步 ${esc(b.n)}"></td>
+  <td><span class="cellic">${ic('branch')}<span class="mono">${esc(b.n)}</span>${b.cur?'<span class="tag">目前</span>':''}</span></td><td style="text-align:center">${b.on?gauge(b,k):'<span class="t3">—</span>'}</td><td>${chip(k)}</td>
+  <td class="mono">${b.l}</td><td class="mono">${b.v&&b.on?b.v:'—'}</td><td class="t2">${b.on&&b.v?`${b.dev} · ${b.t}`:'—'}</td></tr>`}).join('')}</tbody></table>
+  <p class="sm t3" style="margin-top:12px">只有勾選的分支會被同步；其餘分支、stash 與標籤都不會離開這台電腦。非目前分支在 Pull 時只會更新 <span class="mono">amagi/&lt;分支&gt;</span>，不會替您切換分支。</p>`}
+function tabDiff(p){const bs=on(p);const b=bs.find(x=>x.n===S.br)||cur(p);const k=bst(b),c=cms(b);
+ const list=(a,emp)=>a.length?a.map(x=>`<div class="cm"><span class="mono t2">${x.s}</span><span class="msg" title="${esc(x.m)}">${esc(x.m)}</span><span class="xs t3">${x.t}</span></div>`).join(''):`<div class="t3 sm">${emp}</div>`;
+ return `<div class="lrow"><div class="seg">${bs.map(x=>`<button class="${x===b?'on':''}" data-act="brSel" data-n="${esc(x.n)}"><span class="mono">${esc(x.n)}</span></button>`).join('')}</div><span class="sp"></span>${chip(k)}</div>
+ ${b.isNew?`<div class="bar c-up" style="margin-top:12px">${ic('info')}<div class="bx"><b>這個分支尚未發布到保管庫</b>第一次 Push 會上傳此分支可達的完整歷史（${b.a} 個以上的提交），不只是最新的檔案。</div></div>`:''}
+ <div class="diff"><div class="col c-down"><h4>${ic('down')}保管庫較新 · ${b.b}</h4>${list(c.down,'沒有需要下載的提交')}</div><div class="col c-up"><h4>${ic('up')}本機較新 · ${b.a}</h4>${list(c.up,'沒有需要上傳的提交')}</div></div>
+ <div class="basec">${k==='ok'?ic('check')+`本機與保管庫一致 <span class="mono">${b.l}</span>`:b.isNew?'':`共同基準 <span class="mono">${k==='up'?b.v:k==='down'?b.l:sha()}</span>`}<span class="sp"></span></div>`}
+function histRows(a,withProj){return a.length?`<table class="tbl"><thead><tr><th>時間</th>${withProj?'<th>專案</th>':''}<th>操作</th><th>分支</th><th>裝置</th><th>範圍</th><th>大小</th><th>結果</th></tr></thead><tbody>${a.map(h=>{const r=h.res==='ok'?['ok','check','成功']:h.res==='fail'?['fail','x','失敗']:['div','block','已阻止'];
+ return `<tr data-act="hist" data-o="${h.opId}"><td class="t2">${h.t}</td>${withProj?`<td><b>${esc(h.pid)}</b></td>`:''}<td><span class="cellic c-${h.type==='push'?'up':h.type==='pull'?'down':'mute'}" style="color:var(--c)">${ic(h.type==='push'?'up':h.type==='pull'?'down':'fetch')}</span> ${TYPE[h.type]}</td><td class="mono">${esc(h.br)}</td><td>${h.dev}</td><td class="mono t2">${h.base==='—'?'—':h.base+' → '+h.target}</td><td class="t2">${h.size}</td><td><span class="chip c-${r[0]}">${ic(r[1])}${r[2]}</span></td></tr>`}).join('')}</tbody></table>`:`<div class="empty">沒有符合條件的紀錄</div>`}
+const tabLog=p=>histRows(H.filter(h=>h.pid===p.id),false);
+function tabCfg(p){const it=(l,v,act='')=>`<div class="item"><div class="ix">${l}<small>${v}</small></div>${act}</div>`;
+ return `<div class="group">${it('本機路徑',`<span class="mono">${esc(p.path)}</span>`,`<button class="btn" data-act="noop" data-msg="原型：這裡會開啟資料夾選擇器，並重新驗證專案識別碼與共同歷史。">變更位置</button>`)}
+ ${it('專案識別碼',`<span class="mono">${p.uuid}</span> · 保管庫內只以這組隨機識別碼標示，不含專案名稱`,`<button class="btn ghost icon" data-act="copy" title="複製">${ic('copy')}</button>`)}
+ ${it('外傳授權','您已於 '+p.since+' 確認此專案可以存放到私人保管庫',`<span class="chip c-ok">${ic('check')}已確認</span>`)}
+ ${it('同步的分支',on(p).map(b=>`<span class="mono">${esc(b.n)}</span>`).join('、')||'無',`<button class="btn" data-act="tab" data-t="branches">調整</button>`)}
+ ${it('保管庫用量',`${p.size.toFixed(1)} MB · ${p.full} 個完整檢查點、${p.inc} 個增量`,`<button class="btn ghost" data-act="nav" data-p="vault" data-v="cap">查看容量</button>`)}
+ ${it('原始 remote','Amagi Sync 不會讀寫 origin／upstream，也不會同步 Git 設定與認證')}</div>
+ <div class="sec">移除</div><div class="group">${it('停止同步此專案','本機資料夾與 Git 歷史完全不動；保管庫中已上傳的加密資料會保留。',`<button class="btn danger" data-act="dlg" data-k="remove">停止同步…</button>`)}</div>`}
+
+/* ── 其他頁面 ── */
+const page=(h,lead,body,act='')=>`<div class="page" data-scroll="page"><div class="in"><div class="phead"><div><h1>${h}</h1><p class="lead">${lead}</p></div><span class="sp"></span>${act}</div>${body}</div></div>`;
+const item=(i,l,v,act='')=>`<div class="item">${i?ic(i):''}<div class="ix">${l}${v?`<small>${v}</small>`:''}</div>${act}</div>`;
+function historyHTML(){const f=S.hf;const a=H.filter(h=>(f.type==='all'||h.type===f.type)&&(f.res==='all'||h.res===f.res)&&(f.pid==='all'||h.pid===f.pid));
+ const seg=(key,o)=>`<div class="seg">${o.map(([k,l])=>`<button class="${f[key]===k?'on':''}" data-act="hf" data-key="${key}" data-v="${k}">${l}</button>`).join('')}</div>`;
+ return page('同步紀錄','每一次 Push、Pull、Fetch 的時間、裝置、版本範圍與結果。其他裝置的 Push 來自保管庫；Pull 與 Fetch 只記錄在執行的那台裝置上。',
+ `<div class="lrow" style="margin-bottom:12px">${seg('type',[['all','全部操作'],['push','Push'],['pull','Pull'],['fetch','Fetch']])}${seg('res',[['all','全部結果'],['ok','成功'],['fail','失敗'],['block','已阻止']])}<span class="sp"></span>
+ <select class="inp" style="width:170px" data-chg="hfpid"><option value="all">所有專案</option>${P.map(p=>`<option ${f.pid===p.id?'selected':''}>${p.id}</option>`).join('')}</select></div>${histRows(a,true)}`)}
+function devicesHTML(){
+ const pend=PEND.map((d,i)=>`<div class="bar c-div">${ic('device')}<div class="bx"><b>「${d.name}」（${d.host}）要求加入</b>${d.t} 提出。請在兩台裝置上核對指紋後再核准。</div><button class="btn pri" data-act="pair" data-i="${i}">核對並核准</button></div>`).join('');
+ return page('裝置','只有這裡列出且狀態為「已授權」的裝置，能解開保管庫裡的資料。',pend+
+ `<table class="tbl"><thead><tr><th>裝置</th><th>電腦名稱</th><th>指紋</th><th>加入日期</th><th>上次同步</th><th>狀態</th><th></th></tr></thead><tbody>${DEV.map(d=>`<tr class="${d.st==='revoked'?'off':''}"><td><span class="cellic">${ic('device')}<b>${d.name}</b>${d.me?'<span class="tag">此裝置</span>':''}</span></td><td class="mono">${d.host}</td><td><span class="fp">${d.fp}</span></td><td class="t2">${d.added}</td><td class="t2">${d.last}</td>
+ <td>${d.st==='ok'?`<span class="chip c-ok">${ic('check')}已授權</span>`:`<span class="chip c-mute">${ic('block')}已撤銷</span>`}</td><td style="text-align:right">${d.st==='ok'&&!d.me?`<button class="btn danger" data-act="dlg" data-k="revoke" data-id="${d.id}">撤銷…</button>`:''}</td></tr>`).join('')}</tbody></table>
+ <div class="sec">離線復原金鑰</div><div class="group">${item('key','復原金鑰也是一位「收件者」','所有裝置都遺失時，可用它在新電腦上取回資料。',`<button class="btn" data-act="nav" data-p="keys">管理</button>`)}</div>`,
+ `<button class="btn pri" data-act="dlg" data-k="pairHelp">${ic('plus')}配對新裝置</button>`)}
+function vaultHTML(){const tot=P.reduce((s,p)=>s+p.size,0);
+ const conn=(S.unverified?`<div class="bar c-fail">${ic('x')}<div class="bx"><b>無法確認這個 repository 是 Private</b>在確認之前，所有 Push 都已停止。已上傳的資料與本機專案不受影響。</div><button class="btn pri" data-act="reverify">重新驗證</button></div>`:'')+
+ `<div class="group">${item('vault','儲存位置',`<span class="mono">github.com/&lt;您的帳號&gt;/amagi-vault-store</span> · 專用 repository，不與程式碼共用`,`<button class="btn" data-act="noop" data-msg="原型：更換保管庫需要先驗證新位置，並由所有裝置確認切換。">變更…</button>`)}
+ ${item('lock','可見性',S.unverified?'驗證失敗 · 剛剛':'Private · 上次驗證 今天 10:31',(S.unverified?`<span class="chip c-fail">${ic('x')}未確認</span>`:`<span class="chip c-ok">${ic('check')}已驗證</span>`)+`<button class="btn" data-act="reverify">重新驗證</button>`)}
+ ${item('key','GitHub 認證','Git Credential Manager · 與解密金鑰完全分開，Amagi Sync 不保存 GitHub 密碼或 token')}
+ ${item('shield','存放內容','只有加密後的資料。專案名稱、分支名稱、提交內容都不會以明文出現；GitHub 仍看得到上傳時間與大小。')}
+ ${item('folder','本機暫存位置',`<span class="mono">%LOCALAPPDATA%\\AmagiSync\\staging</span> · 僅此帳號可讀，作業結束即清除`,`<span class="chip c-ok">${ic('check')}無殘留</span>`)}</div>
+ <p class="sm t3" style="margin-top:12px">Amagi Sync 只會以一般方式新增內容到保管庫：不強制覆寫、不改寫歷史。若兩台裝置同時上傳，後到的一方會自動重新檢查。</p>`;
+ const cap=`<div class="sec" style="margin-top:4px">已使用 ${tot.toFixed(0)} MB<span class="t3" style="font-weight:400">　／　建議上限 1 GB</span></div>
+ <div class="meter">${P.filter(p=>p.size).map((p,i)=>`<i title="${p.name} ${p.size.toFixed(1)} MB" style="width:${p.size/1024*100}%;background:var(--t2);opacity:${1-i*0.09}"></i>`).join('')}</div>
+ <div class="cap-legend"><span>剩餘約 ${(1024-tot).toFixed(0)} MB</span><span>以目前速度（每週約 9 MB）估計可再使用 18 個月以上</span></div>
+ <div class="bar c-div" style="margin-top:14px">${ic('warn')}<div class="bx"><b>kite-engine 的單一檔案接近上限</b>最大的一包是 84.3 MB，Amagi Sync 的單檔上限為 90 MB。超過時 Push 會在上傳前停止，不會留下半成品。</div></div>
+ <table class="tbl" style="margin-top:6px"><thead><tr><th>專案</th><th>用量</th><th>完整檢查點</th><th>增量</th><th>最大單檔（上限 90 MB）</th></tr></thead><tbody>${[...P].sort((a,b)=>b.size-a.size).map(p=>`<tr><td><b>${p.name}</b></td><td>${p.size?p.size.toFixed(1)+' MB':'—'}</td><td>${p.full}</td><td>${p.inc}</td><td><span class="mini ${p.max>80?'warn':''}"><i style="width:${p.max/90*100}%"></i></span>${p.max?p.max.toFixed(1)+' MB':'—'}</td></tr>`).join('')}</tbody></table>
+ <div class="sec">維護</div><div class="group">${item('info','第一版不會刪除保管庫中的任何歷史','加密資料無法像原始碼一樣壓縮，用量只會增加。接近上限時會在這裡提醒。')}
+ ${item('vault','換用新的保管庫（規劃中）','驗證新保管庫可完整復原、且所有裝置確認切換後，才停用舊的。',`<button class="btn" disabled>尚未提供</button>`)}</div>`;
+ return page('保管庫','保管庫是您自己的 GitHub Private repository，只用來存放加密後的同步資料。',
+ `<div class="seg" style="margin-bottom:14px"><button class="${S.vtab==='conn'?'on':''}" data-act="vtab" data-v="conn">連線與隱私</button><button class="${S.vtab==='cap'?'on':''}" data-act="vtab" data-v="cap">容量</button></div>`+(S.vtab==='conn'?conn:cap))}
+function keysHTML(){return page('金鑰與復原','金鑰決定誰能解開保管庫。日常同步不需要碰這一頁；請確保復原金鑰有離線備份。',
+ `<div class="sec" style="margin-top:0">此裝置</div><div class="group">${item('key','裝置金鑰',`指紋 <span class="fp">7K2M-QX4T-9FDA-L3VP</span> · 建立於 2026-10-02`,`<button class="btn ghost icon" data-act="copy" title="複製指紋">${ic('copy')}</button>`)}
+ ${item('lock','保護方式','私鑰由 Windows 以您的登入帳號保護，無法匯出，也不會離開這台電腦。')}</div>
+ <div class="sec">復原金鑰</div><div class="group">${item('shield','離線備份',`上次確認備份：${S.recBackup}。建議列印或存放在離線的儲存裝置，不要放在同一個 GitHub 帳號或雲端硬碟。`,`<button class="btn" data-act="dlg" data-k="verifyBackup">驗證我的備份</button>`)}
+ ${item('fetch','重新產生復原金鑰','舊的復原金鑰將無法解開之後上傳的資料；已上傳的舊資料仍可被舊金鑰解開。',`<button class="btn" data-act="noop" data-msg="原型：會引導您產生新金鑰、備份並確認，之後才停用舊金鑰。">重新產生…</button>`)}
+ ${item('device','在新電腦上用復原金鑰還原','所有已授權裝置都無法使用時的最後手段。',`<button class="btn" data-act="dlg" data-k="restore">了解流程</button>`)}</div>
+ <div class="sec">技術細節</div><div class="group">${item('','加密','age（X25519），每一包資料都加密給所有已授權裝置與復原金鑰')}${item('','來源驗證','Ed25519 簽章 · 每台裝置只接受已核准裝置所發布的版本')}${item('','防回滾','此裝置記得最後一次看到的保管庫版本（第 318 代），不會接受更舊的狀態')}</div>`)}
+function settingsHTML(){const th=[['light','淺色'],['dark','深色'],['system','跟隨系統']];const sw=(k,v)=>`<input type="checkbox" class="sw" ${v?'checked':''} aria-label="${k}">`;
+ return page('設定','',`<div class="sec" style="margin-top:0">外觀與語言</div><div class="group">
+ ${item('sun','主題','',`<div class="seg">${th.map(([k,l])=>`<button class="${S.theme===k?'on':''}" data-act="setTheme" data-v="${k}">${l}</button>`).join('')}</div>`)}
+ ${item('info','語言','介面文字皆由語系檔提供，可再擴充其他語言。',`<select class="inp" style="width:190px"><option>繁體中文</option><option disabled>English（規劃中）</option><option disabled>日本語（規劃中）</option></select>`)}</div>
+ <div class="sec">同步行為</div><div class="group">${item('fetch','啟動時自動 Fetch','只檢查保管庫是否有新版本，不會改動任何工作區。',sw('啟動時自動 Fetch',true))}
+ ${item('history','每 30 分鐘自動 Fetch','',sw('定時 Fetch',false))}${item('up','自動 Push／Pull','Amagi Sync 不提供自動上傳或自動套用。每次 Push 與 Pull 都由您按下。',`<span class="t3 sm">不提供</span>`)}
+ ${item('info','關機前提醒','還有待上傳的提交時，在關閉視窗前提醒我。',sw('關機前提醒',true))}</div>
+ <div class="sec">一般</div><div class="group">${item('device','開機時啟動','',sw('開機時啟動',false))}${item('layers','關閉視窗時縮小到系統匣','',sw('系統匣',true))}${item('info','通知','作業完成、失敗或發現新版本時顯示 Windows 通知。',sw('通知',true))}</div>
+ <div class="sec">Git 與整合</div><div class="group">${item('branch','Git 執行檔',`<span class="mono">C:\\Program Files\\Git\\cmd\\git.exe</span> · 2.52.0`,`<button class="btn" data-act="noop" data-msg="原型：這裡會開啟檔案選擇器並驗證 Git 版本。">變更</button>`)}
+ ${item('ext','SourceTree 自訂動作','在 SourceTree 的選單中直接執行 Amagi Push／Pull。',`<button class="btn" data-act="dlg" data-k="sourcetree">設定方式</button>`)}</div>
+ <div class="sec">診斷</div><div class="group">${item('folder','匯出診斷紀錄','不包含金鑰、token 或任何原始碼內容。',`<button class="btn" data-act="noop" data-msg="原型：會產生一份診斷壓縮檔。">匯出…</button>`)}
+ ${item('info','關於','Amagi Sync 1.0（原型）')}</div>`)}
+const pageHTML=()=>({projects:()=>listHTML()+detailHTML(),history:historyHTML,devices:devicesHTML,vault:vaultHTML,keys:keysHTML,settings:settingsHTML})[S.page]();
+
+/* ── 浮層：選單與作業面板 ── */
+function renderFly(){let h='';
+ if(S.opsOpen){h+=`<div class="ops"><h3>作業</h3>${OPS.length?OPS.slice(0,8).map(o=>{const c=o.st==='ok'?'ok':o.st==='fail'?'fail':o.st==='block'?'div':'mute';
+  return `<div class="opi"><div class="o1">${o.st==='run'?'<span class="spin"></span>':`<span class="c-${c}" style="color:var(--c);display:flex">${ic(o.st==='ok'?'check':o.st==='fail'?'x':'block')}</span>`}<b>${esc(o.pid)}</b><span class="t2">${TYPE[o.type]}</span><span class="sp"></span><span class="xs t3 mono">${o.opId}</span></div>
+  ${o.st==='run'?`<div class="prog" style="margin-top:8px"><i style="width:${opPct(o)}%"></i></div>`:`<div class="sm t2" style="margin-top:4px">${esc(o.msg)}</div>`}${stagesHTML(o)}</div>`}).join(''):'<div class="t3 sm">這次啟動後還沒有執行過作業。</div>'}</div>`}
+ if(S.menu){const m=S.menu,ck=v=>v?ic('check'):'<span style="width:16px"></span>';
+  const body=m.m==='proj'?`<button class="mi" data-act="noop" data-msg="原型：會以 SourceTree 開啟這個專案。">${ic('ext')}在 SourceTree 開啟</button><button class="mi" data-act="noop" data-msg="原型：會在檔案總管開啟專案資料夾。">${ic('folder')}在檔案總管開啟</button><button class="mi" data-act="copy">${ic('copy')}複製路徑</button><div class="msep"></div><button class="mi" data-act="tab" data-t="cfg">${ic('gear')}專案設定</button><button class="mi danger" data-act="dlg" data-k="remove">${ic('trash')}停止同步…</button>`
+  :`<div class="mlabel">僅供原型展示，正式版不會有這個選單</div><button class="mi" data-act="scn" data-k="onboard">${ic('device')}重播首次啟動流程</button><div class="msep"></div>
+  <button class="mi" data-act="scn" data-k="offline">${ck(S.offline)}模擬離線</button><button class="mi" data-act="scn" data-k="race">${ck(S.raceNext)}下一次 Push 被另一台裝置搶先</button><button class="mi" data-act="scn" data-k="unverified">${ck(S.unverified)}保管庫無法確認為 Private</button><div class="msep"></div><button class="mi" data-act="scn" data-k="reset">${ic('fetch')}重設模擬資料</button>`;
+  h+=`<div class="menu" style="top:${m.y}px;right:${Math.max(6,innerWidth-m.x)}px">${body}</div>`}
+ $('#flyout').innerHTML=h}
+
+/* ── 對話框 ── */
+function open(k,o={}){S.dlg=Object.assign({k,f:{}},o);renderDlg()}
+const li=(c,i,t)=>`<li class="c-${c}">${ic(i)}<div>${t}</div></li>`;
+const CAND=[{path:'D:\\dev\\orbit-cli',ok:true,note:'Git 專案 · 目前分支 main · 214 個提交',brs:['main','develop','experiment/parser'],est:12.4},{path:'D:\\dev\\photo-assets',ok:false,note:'Git 專案 · 使用 Git LFS',why:'此專案使用 Git LFS，第一版不支援。'},{path:'D:\\dev\\scratch',ok:false,note:'一般資料夾',why:'這個資料夾不是 Git 專案。'}];
+const D={
+ pushConfirm(d){const p=proj(d.id),bs=on(p).filter(b=>b.a&&!b.b);return{t:`Push ${esc(p.name)}`,b:`<table class="tbl">${bs.map(b=>`<tr><td><span class="cellic">${ic('branch')}<span class="mono">${esc(b.n)}</span>${b.isNew?'<span class="tag">首次發布</span>':''}</span></td><td class="t2">${b.isNew?'完整歷史':b.a+' 個提交'}</td></tr>`).join('')}</table>
+  ${d.dirty?`<div class="bar c-mute" style="margin-top:12px">${ic('info')}<div class="bx"><b>未提交的變更不會上傳</b>已修改 ${p.dirty.m} 個、未追蹤 ${p.dirty.u} 個檔案會留在這台電腦上。另一台裝置只會拿到已提交的版本。</div></div>`:''}
+  ${d.first?`<div class="bar c-div" style="margin-top:12px">${ic('warn')}<div class="bx"><b>首次發布會上傳這個分支的完整歷史</b>不只是最新的檔案。過去曾提交過的密碼或金鑰，即使之後刪除，也會隨歷史一起上傳（加密後）。工具無法保證檢查出所有機密。</div></div><label class="chk"><input type="checkbox" data-f="ack" data-re ${d.f.ack?'checked':''}><span>我了解，並確認這個分支可以存放到我的保管庫</span></label>`:''}`,
+  f:`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="confirmPush" ${d.first&&!d.f.ack?'disabled':''}>${ic('up')}Push</button>`}},
+ pullDirty(d){const p=proj(d.id);return{t:'工作區有未提交的變更，無法 Pull',b:`<p>${esc(p.name)} 有 ${p.dirty.m+p.dirty.u} 個尚未提交的檔案。為了不覆蓋您的修改，Amagi Sync 不會在這個狀態下套用新版本，也不會替您 stash。</p><ul class="cl">${li('ok','check','可以先 Fetch：把新版本下載到 <span class="mono">amagi/'+esc(cur(p).n)+'</span>，完全不動工作區。')}${li('mute','info','在 SourceTree 提交或還原變更之後，再回來 Pull。')}</ul>`,
+  f:`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="fetchOnly">${ic('fetch')}只 Fetch</button>`}},
+ pushBehind(d){return{t:'保管庫有較新的版本',b:`<p>另一台裝置已經發布了這台電腦還沒有的提交。先 Pull 取得最新版本後，才能 Push。</p>`,f:`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="pullFirst">${ic('down')}先 Pull</button>`}},
+ unverified(){return{t:'已停止上傳',b:`<p>目前無法確認保管庫是 Private repository。在確認之前，Amagi Sync 不會上傳任何資料。</p>`,f:`<button class="btn" data-act="close">關閉</button><button class="btn pri" data-act="nav" data-p="vault" data-v="conn">前往保管庫設定</button>`}},
+ blockInfo(){return{t:'為什麼這個專案無法同步',b:`<p>Amagi Sync 只在能保證「另一台裝置拿到的內容完整一致」時才同步。下列情況第一版會直接停止，而不是傳出不完整的資料：</p><ul class="cl">${li('mute','block','使用 Git LFS 或 submodule（外部物件不在同步範圍）')}${li('mute','block','shallow／partial clone（本機歷史不完整）')}${li('mute','block','merge、rebase 或 cherry-pick 進行到一半')}${li('mute','block','尚未有任何提交，或使用 SHA-256 物件格式')}</ul><p>解除上述情況後，重新整理即可恢復同步。</p>`,f:`<button class="btn pri" data-act="close">知道了</button>`}},
+ diverge(d){const p=proj(d.id),b=on(p).find(x=>x.a&&x.b)||cur(p),run=p.op;const dots=(n,y,c)=>Array.from({length:Math.min(n,6)},(_,i)=>`<circle cx="${150+i*30}" cy="${y}" r="5" fill="var(--${c})"/>`).join(''),end=n=>150+(Math.min(n,6)-1)*30;
+  return{wide:true,t:`版本分歧：${esc(p.name)} · ${esc(b.n)}`,b:`<p>兩台裝置在同一個分支上各自提交了新版本。這不是錯誤，只是需要您決定如何合併。Amagi Sync 不會自動合併，也不提供強制覆蓋。</p>
+  <svg class="graph" viewBox="0 0 520 96" width="100%"><path d="M30 48H80" stroke="var(--t3)" stroke-width="1.5"/><circle cx="30" cy="48" r="4" fill="var(--t3)"/><circle cx="84" cy="48" r="5" fill="var(--surface)" stroke="var(--t2)" stroke-width="1.6"/><path d="M89 46C122 46 118 24 150 24H${end(b.a)}" stroke="var(--up)" fill="none" stroke-width="1.5"/><path d="M89 50C122 50 118 72 150 72H${end(b.b)}" stroke="var(--down)" fill="none" stroke-width="1.5"/>${dots(b.a,24,'up')}${dots(b.b,72,'down')}<text x="${end(b.a)+16}" y="28">本機 · ${b.a} 個提交</text><text x="${end(b.b)+16}" y="76">保管庫（${b.dev}）· ${b.b} 個提交</text><text x="84" y="76" text-anchor="middle">共同基準</text></svg>
+  <ol class="guide"><li class="${b.fetched?'done':''}"><div><b>把保管庫的版本下載到 <span class="mono">amagi/${esc(b.n)}</span></b><small>只會新增一個參照，不會改動工作區與目前的分支。</small></div>${b.fetched?'<span class="t2 sm">已下載</span>':`<button class="btn pri" data-act="divFetch" ${run?'disabled':''}>${run?'<span class="spin"></span>':ic('fetch')}Fetch</button>`}</li>
+  <li class="${b.fetched?'':'wait'}"><div><b>在 SourceTree 合併或 Rebase</b><small>在 ${esc(b.n)} 上合併 <span class="mono">amagi/${esc(b.n)}</span>，或把本機的提交 Rebase 到它之上，並解決衝突。</small></div><span style="display:flex;gap:6px"><button class="btn" data-act="copy" ${b.fetched?'':'disabled'}>${ic('copy')}複製參照名稱</button><button class="btn ghost" data-act="divMerged" ${b.fetched?'':'disabled'} title="原型專用">模擬：已合併</button></span></li>
+  <li class="wait"><div><b>回到這裡 Push</b><small>合併後本機已包含兩邊的歷史，就能正常 Push。</small></div><span></span></li></ol>`,f:`<span class="sm t3">本機與保管庫的內容在您完成合併前都不會被改動。</span><span class="sp"></span><button class="btn" data-act="close">關閉</button>`}},
+ batch(d){const run=d.plan.filter(x=>x.ok),skip=d.plan.filter(x=>!x.ok);const stat=x=>!x.state?'<span class="t3">等待中</span>':x.state==='run'?'<span class="cellic"><span class="spin"></span>進行中</span>':x.state==='ok'?`<span class="chip c-ok">${ic('check')}成功</span>`:x.state==='fail'?`<span class="chip c-fail">${ic('x')}失敗</span>`:`<span class="chip c-div">${ic('block')}已阻止</span>`;
+  const okN=run.filter(x=>x.state==='ok').length,badN=run.filter(x=>x.state&&x.state!=='ok'&&x.state!=='run').length;
+  return{wide:true,t:d.phase==='plan'?`${TYPE[d.type]}：${run.length} 個專案`:d.phase==='run'?`${TYPE[d.type]} 進行中…`:`${TYPE[d.type]} 結果：${okN} 個成功${badN?`、${badN} 個未完成`:''}、${skip.length} 個略過`,
+  b:`${d.phase==='done'&&badN?`<div class="bar c-fail">${ic('warn')}<div class="bx"><b>不是所有專案都完成了</b>請逐一查看下方未完成的項目。</div></div>`:''}
+  ${run.length?`<table class="tbl"><thead><tr><th>將執行</th><th>分支</th><th>${d.phase==='plan'?'備註':'結果'}</th></tr></thead><tbody>${run.map(x=>`<tr><td><b>${esc(x.p.name)}</b></td><td class="mono">${esc(cur(x.p).n)}</td><td class="wrap ${d.phase==='plan'?'t2':''}">${d.phase==='plan'?(x.note||'—'):stat(x)+(x.msg&&x.state!=='ok'?`<div class="sm t2" style="margin-top:3px">${esc(x.msg)}</div>`:'')}</td></tr>`).join('')}</tbody></table>`:`<p>沒有需要 ${TYPE[d.type]} 的專案。</p>`}
+  ${skip.length?`<div class="sec" style="margin-top:16px">略過 ${skip.length} 個</div><table class="tbl"><tbody>${skip.map(x=>`<tr class="off"><td>${esc(x.p.name)}</td><td class="wrap">${x.why}</td></tr>`).join('')}</tbody></table>`:''}`,
+  f:d.phase==='plan'?`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="batchRun" ${run.length?'':'disabled'}>${TYPE[d.type]} ${run.length} 個專案</button>`:`<button class="btn ${d.phase==='done'?'pri':''}" data-act="close">${d.phase==='done'?'完成':'在背景繼續'}</button>`}},
+ add(d){const steps=['選擇專案','檢查與分支','確認'];const head=`<div class="steps">${steps.map((s,i)=>i===d.step?`<b>${i+1} ${s}</b>`:`<span>${i+1} ${s}</span>`).join(ic('chev'))}</div>`;const c=d.pick!=null?CAND[d.pick]:null;let b='',next=false;
+  if(d.step===0){b=`<div class="seg" style="margin-bottom:12px"><button class="${d.mode==='local'?'on':''}" data-act="addMode" data-v="local">這台電腦上的 Git 專案</button><button class="${d.mode==='vault'?'on':''}" data-act="addMode" data-v="vault">保管庫中的專案<span class="n">1</span></button></div>`+
+   (d.mode==='local'?`<p>選擇本機的 Git 專案資料夾。<span class="t3">（原型以清單代替 Windows 資料夾選擇器）</span></p><div class="pick">${CAND.map((x,i)=>`<button class="pk ${d.pick===i?'on':''}" data-act="addPick" data-i="${i}">${ic('folder')}<span class="ix"><span class="mono">${esc(x.path)}</span><small>${x.note}</small></span>${d.pick===i?ic('check'):''}</button>`).join('')}</div>`
+   :`<p>其他裝置已上傳、這台電腦尚未加入的專案。</p><div class="pick"><button class="pk on">${ic('layers')}<span class="ix"><b>ember-tools</b><small>來自 ${OTHER} · main · 4.2 MB</small></span>${ic('check')}</button></div>
+   <div class="sec">放在哪裡</div><label class="chk"><input type="radio" name="tg" data-f="tg" value="new" ${d.f.tg!=='bind'?'checked':''}><span>下載到新的空資料夾 <span class="mono t2">D:\\dev\\ember-tools</span></span></label><label class="chk"><input type="radio" name="tg" data-f="tg" value="bind" ${d.f.tg==='bind'?'checked':''}><span>綁定這台電腦上既有的資料夾<br><span class="sm t2">會先驗證兩邊是同一個專案且有共同歷史；不會覆蓋既有內容。</span></span></label>`);next=d.mode==='vault'||c!=null}
+  else if(d.step===1){if(d.mode==='vault'){b=`<ul class="cl">${li('ok','check','已解密，簽章來自已授權的裝置（'+OTHER+'）')}${li('ok','check','完整檢查點與所有增量皆齊全')}${li('ok','check',d.f.tg==='bind'?'專案識別碼相符，且與既有資料夾有共同歷史':'目標資料夾不存在，將建立新資料夾')}</ul>`;next=true}
+   else if(!c.ok){b=`<div class="bar c-fail">${ic('x')}<div class="bx"><b>無法加入這個資料夾</b>${c.why}</div></div><p>請回上一步選擇其他資料夾。</p>`}
+   else{b=`<ul class="cl">${li('ok','check','完整的 Git 專案（不是 shallow／partial clone）')}${li('ok','check','沒有進行到一半的 merge 或 rebase')}${li('ok','check','未使用 Git LFS 或 submodule')}${li('ok','check','工作區沒有未提交的變更')}</ul>
+   <div class="sec">要同步的分支</div>${c.brs.map((n,i)=>`<label class="chk"><input type="checkbox" data-f="br_${n}" data-re ${d.f['br_'+n]?'checked':''}><span class="mono">${n}</span>${i===0?'<span class="tag">目前</span>':''}</label>`).join('')}<p class="sm t3">之後可以隨時在專案的「分支」分頁調整。未勾選的分支不會離開這台電腦。</p>`;next=c.brs.some(n=>d.f['br_'+n])}}
+  else{if(d.mode==='vault'){b=`<p>將從保管庫重建 <b>ember-tools</b>，並在完成後驗證提交、檔案樹與 Git 完整性。原始 remote（origin）不會被同步，需要時請自行設定。</p>`;next=true}
+   else{b=`<table class="tbl"><tr><td class="t2">資料夾</td><td class="mono">${esc(c.path)}</td></tr><tr><td class="t2">分支</td><td class="mono">${c.brs.filter(n=>d.f['br_'+n]).join('、')}</td></tr><tr><td class="t2">首次上傳估計</td><td>${c.est} MB（單檔上限 90 MB）</td></tr></table>
+   <div class="bar c-div" style="margin-top:12px">${ic('warn')}<div class="bx"><b>首次 Push 會上傳所選分支的完整歷史</b>加密能防止他人讀取，但不代表這個專案被允許帶離原本的環境。</div></div>
+   <label class="chk"><input type="checkbox" data-f="auth" data-re ${d.f.auth?'checked':''}><span>我確認有權將這個專案存放到我的私人保管庫，並同步到我的其他裝置</span></label><p class="sm t3">加入後不會立刻上傳；按下 Push 才會開始。</p>`;next=!!d.f.auth}}
+  return{wide:true,t:'新增專案',b:head+b,f:`${d.step?`<button class="btn" data-act="addBack">上一步</button>`:''}<span class="sp"></span><button class="btn" data-act="close">取消</button><button class="btn pri" data-act="${d.step===2?'addDone':'addNext'}" ${next?'':'disabled'}>${d.step===2?(d.mode==='vault'?'下載並建立':'加入專案'):'下一步'}</button>`}},
+ pair(d){const x=PEND[d.i];return{t:`核准「${x.name}」加入`,b:`<p>請確認下面的指紋與「${x.name}」畫面上顯示的完全相同。若不同，代表這個請求不是來自您的裝置，請拒絕。</p><div class="group">${item('device',x.name+'（'+x.host+'）',x.t+' 提出')}${item('key','指紋','',`<span class="fp" style="font-size:15px;padding:5px 10px">${x.fp}</span>`)}</div>
+  <label class="chk" style="margin-top:12px"><input type="checkbox" data-f="same" data-re ${d.f.same?'checked':''}><span>兩台裝置顯示的指紋完全相同</span></label><p class="sm t3">核准後，之後上傳的資料會同時加密給這台裝置。</p>`,f:`<button class="btn danger" data-act="pairNo">拒絕</button><span class="sp"></span><button class="btn" data-act="close">稍後</button><button class="btn pri" data-act="pairOk" ${d.f.same?'':'disabled'}>核准</button>`}},
+ pairHelp(){return{t:'配對新裝置',b:`<ol class="guide"><li><div><b>在新電腦安裝並開啟 Amagi Sync</b><small>首次啟動時選擇「我已在其他裝置設定過」。</small></div><span></span></li><li><div><b>連接同一個保管庫</b><small>新電腦會產生自己的金鑰，並顯示一組指紋。</small></div><span></span></li><li><div><b>回到這台電腦核准</b><small>「裝置」頁會出現加入請求，核對指紋後核准。</small></div><span></span></li></ol><p class="sm t3" style="margin-top:12px">私鑰不會在裝置之間傳送；每台裝置各自持有自己的金鑰。</p>`,f:`<button class="btn pri" data-act="close">知道了</button>`}},
+ revoke(d){const x=DEV.find(v=>v.id===d.id);return{t:`撤銷「${x.name}」`,b:`<ul class="cl">${li('ok','check','之後上傳的資料，這台裝置將無法解開。')}${li('div','warn','<b>已經上傳的舊資料無法收回。</b>如果這台裝置已遺失或遭竊，裡面的專案副本與舊資料仍可能被讀取。')}${li('mute','info','這台裝置上的本機 Git 專案不會被刪除。')}</ul><label class="chk"><input type="checkbox" data-f="ok" data-re ${d.f.ok?'checked':''}><span>我了解撤銷只保護之後的資料</span></label>`,f:`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="revokeOk" ${d.f.ok?'':'disabled'}>撤銷裝置</button>`}},
+ remove(d){const p=proj(d.id);return{t:`停止同步 ${esc(p.name)}`,b:`<ul class="cl">${li('ok','check','本機資料夾、Git 歷史與所有分支完全不動。')}${li('mute','info','保管庫中已上傳的加密資料會保留，其他裝置仍可繼續使用。')}</ul>`,f:`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="removeOk">停止同步</button>`}},
+ verifyBackup(d){return{t:'驗證復原金鑰備份',b:`<p>貼上或輸入您備份的復原金鑰。Amagi Sync 只會比對它是否正確，不會儲存。</p><label class="field"><span>復原金鑰</span><input class="inp mono" placeholder="AMAGI-RECOVERY-…" data-f="rk"></label>`,f:`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="backupOk">驗證</button>`}},
+ restore(){return{t:'用復原金鑰在新電腦還原',b:`<ol class="guide"><li><div><b>安裝 Amagi Sync 並連接保管庫</b><small>首次啟動時選擇「我已在其他裝置設定過」。</small></div><span></span></li><li><div><b>選擇「使用復原金鑰」並輸入</b><small>新電腦會以復原金鑰解開保管庫，並建立自己的裝置金鑰。</small></div><span></span></li><li><div><b>撤銷遺失的裝置，並重新產生復原金鑰</b><small>確保之後的資料只有您手上的裝置能解開。</small></div><span></span></li></ol>`,f:`<button class="btn pri" data-act="close">知道了</button>`}},
+ sourcetree(){return{t:'SourceTree 自訂動作',b:`<p>在 SourceTree →「工具」→「選項」→「自訂動作」新增下列項目，即可從 SourceTree 的選單執行同步。原本的 Push／Pull 按鈕與 origin 完全不受影響。</p><table class="tbl"><thead><tr><th>選單名稱</th><th>執行的指令</th><th>參數</th></tr></thead><tr><td>Amagi Push</td><td class="mono">amagi-sync.exe</td><td class="mono">push --repo "$REPO"</td></tr><tr><td>Amagi Pull</td><td class="mono">amagi-sync.exe</td><td class="mono">pull --repo "$REPO"</td></tr><tr><td>Amagi 狀態</td><td class="mono">amagi-sync.exe</td><td class="mono">status --repo "$REPO"</td></tr></table>`,f:`<button class="btn" data-act="copy">${ic('copy')}複製設定</button><button class="btn pri" data-act="close">完成</button>`}},
+ hist(d){const h=H.find(x=>x.opId===d.o);const r=h.res==='ok'?['ok','check','成功']:h.res==='fail'?['fail','x','失敗']:['div','block','已阻止'];const row=(l,v)=>`<tr><td class="t2" style="width:120px">${l}</td><td class="wrap">${v}</td></tr>`;
+  return{t:`${TYPE[h.type]} · ${esc(h.pid)}`,b:`<div class="bar c-${r[0]}">${ic(r[1])}<div class="bx"><b>${r[2]}</b>${esc(h.msg)}</div></div><table class="tbl">${row('時間',h.t)}${row('裝置',h.dev)}${row('分支','<span class="mono">'+esc(h.br)+'</span>')}${row('提交數',h.n)}${row('版本範圍',h.base==='—'?'—':`<span class="mono">${h.base} → ${h.target}</span>`)}${row('傳輸大小',h.size)}${row('作業編號','<span class="mono">'+h.opId+'</span>')}</table>
+  ${h.res==='fail'?`<p class="sm t3" style="margin-top:10px">若不確定上傳是否已經送達，重試時會先以作業編號向保管庫查詢，不會重複發布。</p>`:''}`,f:`<button class="btn" data-act="copy">${ic('copy')}複製詳情</button><button class="btn pri" data-act="close">關閉</button>`}},
+};
+function renderDlg(){const d=S.dlg;if(!d){$('#dialog').innerHTML='';return}const keep=$('#dialog .db')?.scrollTop;const v=D[d.k](d);
+ $('#dialog').innerHTML=`<div class="ov"><div class="dlg ${v.wide?'wide':''}" role="dialog" aria-modal="true"><header>${v.t}</header><div class="db">${v.b}</div><footer>${v.f}</footer></div></div>`;if(keep)$('#dialog .db').scrollTop=keep}
+
+/* ── 首次啟動 ── */
+function renderOb(){const o=S.ob;if(!o){$('#onboard').innerHTML='';return}
+ const steps=['開始','命名這台裝置','連接保管庫','建立裝置金鑰',o.mode==='join'?'與既有裝置配對':'備份復原金鑰','完成'];let h='',p='',h2='',next=true,nl='下一步';
+ if(o.i===0){h='歡迎使用 Amagi Sync';p='在您自己的電腦之間同步 Git 專案的已提交版本。資料會先在這台電腦加密，再存放到您自己的 GitHub Private repository。';
+  h2=`<button class="choice ${o.mode==='create'?'on':''}" data-act="obMode" data-v="create">${ic('plus')}<span><b>這是我的第一台裝置</b><small>建立新的保管庫，並產生金鑰。約需 3 分鐘。</small></span></button><button class="choice ${o.mode==='join'?'on':''}" data-act="obMode" data-v="join">${ic('device')}<span><b>我已在其他裝置設定過</b><small>連接既有的保管庫，並請已授權的裝置核准這台電腦。</small></span></button>
+  <ul class="cl sm t2">${li('mute','info','不會更動您的 origin／upstream，也不會影響 SourceTree 的使用方式。')}${li('mute','info','只同步已提交的版本；未提交的修改會留在原本的電腦上。')}</ul>`;next=!!o.mode}
+ else if(o.i===1){h='命名這台裝置';p='這個名稱會出現在同步紀錄裡，幫助您分辨版本是從哪台電腦來的。';h2=`<label class="field"><span>裝置名稱</span><input class="inp" style="max-width:300px" data-f="name" value="${esc(o.f.name)}"></label><p class="sm t3">電腦名稱：DESK-OFFICE</p>`}
+ else if(o.i===2){h='連接保管庫';p=o.mode==='join'?'輸入您在其他裝置上使用的同一個 GitHub Private repository。':'請先在 GitHub 建立一個全新的 Private repository，專門給 Amagi Sync 使用（不要與程式碼共用）。';
+  h2=`<label class="field"><span>Repository 位址</span><input class="inp mono" data-f="url" value="${esc(o.f.url)}" placeholder="https://github.com/<您的帳號>/amagi-vault-store.git"></label>
+  <label class="field"><span>登入 GitHub 的方式</span><select class="inp" style="max-width:300px" data-f="auth"><option>Git Credential Manager（建議）</option><option>SSH 金鑰</option></select></label>
+  <div class="lrow"><button class="btn" data-act="obCheck" ${o.chk==='run'?'disabled':''}>${o.chk==='run'?'<span class="spin"></span>':ic('fetch')}檢查連線</button><button class="btn ghost" data-act="obPublic" title="原型專用">模擬：repository 是 Public</button></div>
+  ${o.chk==='ok'?`<ul class="cl">${li('ok','check','可以連線並寫入')}${li('ok','check','已確認是 Private repository')}${li('ok','check',o.mode==='join'?'是 Amagi Sync 的保管庫（由 家中桌機 建立）':'內容是空的，可以作為新的保管庫')}</ul>`:o.chk==='public'?`<div class="bar c-fail" style="margin-top:12px">${ic('x')}<div class="bx"><b>這個 repository 是公開的</b>Amagi Sync 不會把資料上傳到公開或無法確認為 Private 的位置。請改為 Private 後再檢查一次。</div></div>`:''}`;next=o.chk==='ok'}
+ else if(o.i===3){h='建立裝置金鑰';p='每台裝置都有自己的金鑰，用來解開保管庫的資料，並證明上傳的版本確實來自這台電腦。';
+  h2=o.key?`<div class="group">${item('key','這台裝置的指紋','配對其他裝置時用來互相確認身分',`<span class="fp" style="font-size:14px;padding:4px 10px">7K2M-QX4T-9FDA-L3VP</span>`)}${item('lock','私鑰已交由 Windows 保護','只有您的 Windows 登入帳號可以使用，不會離開這台電腦，也不會上傳。')}</div>`:`<button class="btn pri" data-act="obKey">${ic('key')}產生金鑰</button>`;next=o.key}
+ else if(o.i===4&&o.mode==='join'){h='與既有裝置配對';p='請到已授權的裝置上開啟 Amagi Sync →「裝置」，核對下面的指紋並核准這台電腦。';
+  h2=`<div class="group">${item('key','這台裝置的指紋','',`<span class="fp" style="font-size:15px;padding:5px 10px">7K2M-QX4T-9FDA-L3VP</span>`)}${item('device','狀態',o.paired?'已由「家中桌機」核准':'等待核准中…',o.paired?`<span class="chip c-ok">${ic('check')}已核准</span>`:'<span class="spin"></span>')}</div>
+  <div class="lrow" style="margin-top:12px"><button class="btn ghost" data-act="obPair" title="原型專用">模擬：已在家中桌機核准</button><button class="btn ghost" data-act="obPair">改用復原金鑰…</button></div>`;next=o.paired}
+ else if(o.i===4){h='備份復原金鑰';p='如果所有裝置都遺失或損壞，這組金鑰是取回資料的唯一方法。Amagi Sync 無法替您找回它。';
+  h2=`<div class="rk">AMAGI-RECOVERY-1QX7M-K4T9F-DAL3V-P8RN2-HWCKM-5ET6Y-JD4GS-8PLAX-2ZQN7</div><div class="lrow" style="margin:10px 0 14px"><button class="btn" data-act="copy">${ic('folder')}另存為檔案…</button><button class="btn" data-act="copy">列印…</button><button class="btn ghost" data-act="copy">${ic('copy')}複製</button></div>
+  <ul class="cl sm t2">${li('div','warn','請不要存放在同一個 GitHub 帳號、雲端硬碟或這台電腦上。')}</ul><label class="chk"><input type="checkbox" data-f="saved" data-re ${o.f.saved?'checked':''}><span>我已把復原金鑰存放在離線的安全位置</span></label>`;next=!!o.f.saved}
+ else{h='設定完成';p=o.mode==='join'?'這台電腦已經可以使用保管庫中的專案。':'保管庫已就緒。接下來加入第一個要同步的 Git 專案。';h2=`<ul class="cl">${li('ok','check','裝置「'+esc(o.f.name)+'」已建立金鑰')}${li('ok','check','保管庫已連接，且確認為 Private')}${li('ok','check',o.mode==='join'?'已由既有裝置核准':'復原金鑰已備份')}</ul>`;nl=o.mode==='join'?'開始使用':'新增第一個專案'}
+ $('#onboard').innerHTML=`<div class="ov"><div class="ob"><aside><div class="brand" style="width:auto"><svg viewBox="0 0 18 18"><path d="M1.5 14.5 7 5l3 5"/><path d="M8 14.5 12 8l4.5 6.5"/></svg>Amagi Sync</div><ol>${steps.map((s,i)=>`<li class="${i===o.i?'now':i<o.i?'done':''}"><i>${i<o.i?'✓':i+1}</i>${s}</li>`).join('')}</ol></aside>
+ <section><div class="oc"><h2>${h}</h2><p>${p}</p>${h2}</div><footer>${o.i?`<button class="btn" data-act="obBack">上一步</button>`:''}<span class="sp"></span><button class="btn ghost" data-act="obSkip" title="原型專用">離開導覽（原型）</button><button class="btn pri" data-act="${o.i===5?'obDone':'obNext'}" ${next?'':'disabled'}>${nl}</button></footer></section></div></div>`}
+
+/* ── 動作 ── */
+function doOp(p,type){const c=can(p,type);
+ if(!c.ok){switch(c.k){case'div':return open('diverge',{id:p.id,live:true});case'dirty':return open('pullDirty',{id:p.id});case'behind':return open('pushBehind',{id:p.id});case'block':return open('blockInfo');case'unverified':return open('unverified');default:return toast(`<b>${esc(p.name)}</b><br>${c.why}`,'mute')}}
+ if(type==='push'&&(c.first||c.dirty))return open('pushConfirm',{id:p.id,first:c.first,dirty:c.dirty});
+ startOp(p,type)}
+const close=()=>{S.dlg=null;renderDlg()};
+const A={
+ nav(d){S.page=d.p;if(d.v)S.vtab=d.v;S.dlg=null;renderDlg();render()},
+ sel(d){S.sel=d.id;S.br=null;render()},
+ chk(d,el){el.checked?S.checked.add(d.id):S.checked.delete(d.id);render()},
+ unchk(){S.checked.clear();render()},
+ filter(d){S.filter=d.f;render()},grp(d){S.collapsed[d.g]=!S.collapsed[d.g];render()},
+ tab(d){S.tab=d.t;render()},brOpen(d){S.br=d.n;S.tab='diff';render()},brSel(d){S.br=d.n;render()},
+ brOn(d,el){const b=proj(S.sel).branches.find(x=>x.n===d.n);b.on=el.checked;if(b.on&&!b.v){b.isNew=true;b.a=b.a||7}render()},
+ fetch(d){doOp(proj(d.id),'fetch')},pull(d){doOp(proj(d.id),'pull')},push(d){doOp(proj(d.id),'push')},
+ diverge(d){open('diverge',{id:d.id,live:true})},
+ divFetch(){startOp(proj(S.dlg.id),'fetch')},
+ divMerged(){const p=proj(S.dlg.id),b=on(p).find(x=>x.a&&x.b);b.a+=1;b.b=0;b.l=sha();b.fetched=false;close();render();toast(`<b>${esc(p.name)}</b><br>本機已包含保管庫的版本，現在可以 Push。`,'ok')},
+ confirmPush(){const p=proj(S.dlg.id);close();startOp(p,'push')},
+ fetchOnly(){const p=proj(S.dlg.id);close();startOp(p,'fetch')},
+ pullFirst(){const p=proj(S.dlg.id);close();doOp(p,'pull')},
+ batch(d){const ps=S.checked.size?P.filter(p=>S.checked.has(p.id)):P;open('batch',{type:d.t,phase:'plan',live:true,plan:ps.map(p=>Object.assign({p},can(p,d.t)))})},
+ batchRun(){const d=S.dlg;d.phase='run';const q=d.plan.filter(x=>x.ok);let i=0;const next=()=>{if(i>=q.length){d.phase='done';S.checked.clear();render();if(S.dlg===d)renderDlg();else toast(`<b>批次 ${TYPE[d.type]} 已結束</b><br>${q.filter(x=>x.state==='ok').length} 個成功、${q.filter(x=>x.state!=='ok').length} 個未完成`,'mute');return}
+  const it=q[i++];it.state='run';if(S.dlg===d)renderDlg();startOp(it.p,d.type,o=>{it.state=o.st;it.msg=o.msg;next()},true)};next()},
+ dlg(d){open(d.k,{id:d.id||S.sel})},close,
+ hist(d){open('hist',{o:d.o})},hf(d){S.hf[d.key]=d.v;render()},vtab(d){S.vtab=d.v;render()},
+ ops(){S.opsOpen=!S.opsOpen;S.menu=null;renderFly()},opDetail(){S.opDetail=!S.opDetail;render()},
+ menu(d,el){const r=el.getBoundingClientRect();S.menu=S.menu&&S.menu.m===d.m?null:{m:d.m,x:r.right,y:r.bottom+4};S.opsOpen=false;renderFly()},
+ theme(){S.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';applyTheme();render()},
+ setTheme(d){S.theme=d.v;applyTheme();render()},
+ copy(){toast('已複製到剪貼簿（原型：未實際寫入）','mute')},noop(d){toast(d.msg,'mute')},
+ proto(d){if(d.k==='clean'){proj(d.id).dirty=null;render();toast('模擬：變更已在 SourceTree 提交，工作區乾淨。','mute')}},
+ reverify(){S.unverified=false;render();toast('<b>保管庫</b><br>已重新確認為 Private repository。','ok')},
+ scn(d){if(d.k==='onboard'){S.ob={i:0,mode:null,f:{name:ME,url:''},chk:null,key:false,paired:false};renderOb()}
+  else if(d.k==='offline'){S.offline=!S.offline;toast(S.offline?'已切換為離線：狀態會標示為「未確認」，Push／Pull／Fetch 會安全失敗。':'已恢復連線。','mute')}
+  else if(d.k==='race'){S.raceNext=!S.raceNext;if(S.raceNext)toast('已設定：下一次 Push 會在上傳時發現另一台裝置已先發布。','mute')}
+  else if(d.k==='unverified'){S.unverified=!S.unverified}else location.reload();render()},
+ pair(d){open('pair',{i:+d.i})},
+ pairOk(){const x=PEND[S.dlg.i];DEV.push({id:'d'+(DEV.length+1),name:x.name,host:x.host,fp:x.fp,added:'2026-11-25',last:'尚未同步',st:'ok'});PEND=[];close();render();toast(`<b>已核准「${x.name}」</b><br>之後上傳的資料會同時加密給這台裝置。`,'ok')},
+ pairNo(){PEND=[];close();render();toast('已拒絕加入請求。','mute')},
+ revokeOk(){const x=DEV.find(v=>v.id===S.dlg.id);x.st='revoked';close();render();toast(`<b>已撤銷「${x.name}」</b><br>之後上傳的資料它將無法解開。`,'ok')},
+ removeOk(){const i=P.findIndex(p=>p.id===S.dlg.id);const[p]=P.splice(i,1);S.sel=P[0]?.id;S.tab='branches';close();render();toast(`已停止同步 ${esc(p.name)}。本機資料未變更。`,'mute')},
+ backupOk(){S.recBackup='今天（已驗證）';close();render();toast('復原金鑰正確，備份有效。','ok')},
+ add(){open('add',{step:0,mode:'local',pick:null,f:{br_main:true}})},
+ addMode(d){S.dlg.mode=d.v;renderDlg()},addPick(d){S.dlg.pick=+d.i;renderDlg()},addNext(){S.dlg.step++;renderDlg()},addBack(){S.dlg.step--;renderDlg()},
+ addDone(){const d=S.dlg;let p;if(d.mode==='vault'){p=mk('ember-tools','個人','D:\\dev\\ember-tools',[B('main',0,0,{cur:true})],{size:4.2,max:2.6,full:1,inc:9,checked:'剛剛'});}
+  else{const c=CAND[d.pick];const name=c.path.split('\\').pop();p=mk(name,'個人',c.path,c.brs.map((n,i)=>B(n,i?31:214,0,{cur:i===0,on:!!d.f['br_'+n],isNew:true,v:null,dev:'—',t:'—'})),{size:0,max:0,full:0,inc:0,checked:'—',since:'2026-11-25'})}
+  if(proj(p.id)){close();return toast('這個專案已經在清單中。','mute')}P.push(p);S.sel=p.id;S.page='projects';S.filter='all';S.tab='branches';close();render();
+  toast(d.mode==='vault'?`<b>ember-tools</b><br>已從保管庫重建，並通過提交、檔案樹與 Git 完整性驗證。`:`<b>${esc(p.name)}</b> 已加入，尚未上傳。<br>按下 Push 開始首次發布。`,'ok')},
+ obMode(d){S.ob.mode=d.v;renderOb()},obNext(){S.ob.i++;renderOb()},obBack(){S.ob.i--;renderOb()},obSkip(){S.ob=null;renderOb()},
+ obCheck(){S.ob.chk='run';renderOb();setTimeout(()=>{if(S.ob){S.ob.chk='ok';renderOb()}},900)},obPublic(){S.ob.chk='public';renderOb()},
+ obKey(){S.ob.key=true;renderOb()},obPair(){S.ob.paired=true;renderOb()},
+ obDone(){const m=S.ob.mode;S.ob=null;renderOb();if(m==='create')A.add()},
+};
+function applyTheme(){const t=S.theme==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):S.theme;document.documentElement.dataset.theme=t;$('#themeBtn').innerHTML=ic(t==='dark'?'sun':'moon')}
+function render(){const keep={};document.querySelectorAll('[data-scroll]').forEach(e=>keep[e.dataset.scroll]=e.scrollTop);
+ $('#nav').innerHTML=navHTML();$('#main').innerHTML=pageHTML();$('#status').innerHTML=statusHTML();renderFly();
+ document.querySelectorAll('[data-scroll]').forEach(e=>{if(keep[e.dataset.scroll])e.scrollTop=keep[e.dataset.scroll]});
+ if(S.dlg&&S.dlg.live)renderDlg()}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');
+ if(!el){if((S.menu||S.opsOpen)&&!e.target.closest('.ops,.menu')){S.menu=null;S.opsOpen=false;renderFly()}return}
+ const a=el.dataset.act;if(a!=='menu'&&S.menu){S.menu=null;renderFly()}
+ if(el.tagName==='INPUT'&&el.type==='checkbox')e.stopPropagation();A[a]&&A[a](el.dataset,el,e)});
+document.addEventListener('input',e=>{const el=e.target;if(el.id==='q'){S.q=el.value;if(S.page!=='projects')S.page='projects';render();return}
+ const k=el.dataset.f;if(!k)return;const ob=el.closest('#onboard'),t=ob?S.ob.f:S.dlg.f;t[k]=el.type==='checkbox'?el.checked:el.value;if(el.dataset.re!==undefined)ob?renderOb():renderDlg()});
+document.addEventListener('change',e=>{if(e.target.dataset.chg==='hfpid'){S.hf.pid=e.target.value;render()}});
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#q').focus();$('#q').select()}
+ if(e.key==='Escape'){if(S.menu||S.opsOpen){S.menu=null;S.opsOpen=false;renderFly()}else if(S.dlg)close()}});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(S.theme==='system'){applyTheme()}});
+S.theme='system';applyTheme();render();
+</script>
+</body>
+</html>
