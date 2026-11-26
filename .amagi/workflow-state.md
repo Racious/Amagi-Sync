@@ -2,31 +2,11 @@
 
 ## 目前狀態
 
-- 2026-11-25：UI 設計方向已獲老爺核准（`docs/UI_DESIGN.md`、`docs/prototypes/amagi-sync-prototype.html`）。正式前端尚未開始，依企劃排在 M2（核心／CLI 之後）；M0 核心 POC 尚未開始。全部未 commit（目錄非 git repo）。
+- 2026-11-25 收工：UI 設計方向已核准；M0 可行性驗證 71 檢查點、失敗 0，Codex r1 的 R1 已修。專案 `3258846` 已推 `origin/main`（`https://github.com/Racious/Amagi-Sync.git`）；Vault 條目 `f976886` 已推。
+- 歸檔：UI 工作線 → `.amagi/history/2026-11-25-ui-prototype-3258846.md`。
+- 未完成：Codex r2 複審未送審（交辦單 `.amagi/reports/2026-11-25-m0-poc-r2-brief.md`，內含公司電腦絕對路徑，異機送審須改寫）；`DECISIONS.md` 待老爺決策四項；SourceTree Custom Actions POC；M1 以後皆未開始。正式前端依企劃排在 M2。
 
-- 2026-11-25 交接：專案建為 git repo（`main`，origin `https://github.com/Racious/Amagi-Sync.git`）；Vault 已建 `projects/amagi-sync/`（index、handoff）。Codex r2 複審交辦單已產出（`.amagi/reports/2026-11-25-m0-poc-r2-brief.md`），尚未送審；交辦單內絕對路徑為公司電腦路徑，異機送審須改寫。
-
-## 工作線：UI/UX 自主設計與 HTML 互動原型（2026-11-25，方向已核准；未 commit、未歸檔）
-
-### 步驟清單
-
-1. 閱讀 PROJECT_PLAN／AGENTS／CLAUDE／ACCEPTANCE，整理產品定位與 UI 需求
-2. 規劃資訊架構、視覺系統、互動流程
-3. 撰寫獨立 HTML 互動原型 `docs/prototypes/amagi-sync-prototype.html`
-4. 瀏覽器實測主要流程（Push／Pull／Fetch／批次／分歧／失敗／主題／首次啟動）
-5. 撰寫 `docs/UI_DESIGN.md`
-6. 呈交老爺確認（核准前不進正式前端實作）
-
-### 步驟結果
-
-- 步驟 1：已讀四份文件與 START_PROMPT。專案目錄非 git repo、僅有五份企劃文件，無既有程式碼。
-- 步驟 3：新增 `docs/prototypes/amagi-sync-prototype.html`（單檔，無外部相依）。
-- 步驟 4：內建瀏覽器 1360×860 實測。腳本逐流程驗證皆符合預期、console 無錯誤：Push（含首次發布與未提交確認）、Pull、失敗後重試、未提交時 Pull 受阻改 Fetch、分歧三步處理、競態被搶先→轉分歧、批次計畫與略過原因、六個頁面、裝置核准／撤銷、新增專案三種情形（可加入／保管庫專案／LFS 擋下）、首次啟動兩條路徑、離線、Private 無法確認、深淺主題。批次 Fetch 八個專案的「完成」畫面因等待時間不足未截到最終狀態（僅確認進行中）。修正：清單列橫向溢出、表格過寬。
-- 步驟 5：新增 `docs/UI_DESIGN.md`。
-- 步驟 6：已呈交，待老爺核准。交叉審查（4.5）未執行——本次為設計草案，待核准方向後再議。`.amagi/after-task-review.md` 不存在，未做回顧。未 commit（目錄非 git repo，且規範要求未經指示不 commit）。
-- 步驟 2：定案「三欄主從式＋偏移計＋顏色只屬於狀態」；13 類介面對應到 6 個導覽頁與對話框（細節見 UI_DESIGN.md）。
-
-## 工作線：M0 技術可行性驗證 POC（2026-11-25，已完成驗證；未 commit、未交叉審查、未歸檔）
+## 工作線：M0 技術可行性驗證 POC（2026-11-25，進行中：r1 已審、R1 已修、r2 複審未送審；已於 3258846 提交）
 
 ### 步驟清單
 
