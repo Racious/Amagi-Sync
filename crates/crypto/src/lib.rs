@@ -8,8 +8,8 @@ use thiserror::Error;
 
 pub use keys::{validate_device_id, DevicePublic, DeviceSecret};
 pub use manifest::{
-    check_successor, open, seal, ManifestPayload, ObjectEntry, ObjectKind, VerifiedManifest,
-    MAX_MANIFEST_BYTES, SCHEMA_VERSION,
+    check_follows, check_successor, open, seal, ManifestPayload, ObjectEntry, ObjectKind,
+    VerifiedManifest, MAX_MANIFEST_BYTES, SCHEMA_VERSION,
 };
 pub use stream::{
     decrypt_bytes, decrypt_stream, encrypt_bytes, encrypt_stream, sha256_hex, CipherStats,

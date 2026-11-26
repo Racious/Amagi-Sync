@@ -642,3 +642,22 @@ fn journal_recovery_with_planned_commit() {
     assert_eq!(env.remote_commit_count(), 1);
     assert!(j.unfinished_ops().unwrap().is_empty());
 }
+
+/// 使用者全域設定 `safe.bareRepository=explicit` 時，鏡像操作仍須正常（以 --git-dir 明確指定）。
+#[test]
+fn works_under_safe_bare_repository_explicit() {
+    let env = Env::new();
+    let strict = env.root.join("strict.gitconfig");
+    std::fs::write(&strict, b"[safe]\n\tbareRepository = explicit\n").unwrap();
+    let git = Git::new(
+        GitExe::discover().unwrap(),
+        ConfigPolicy::Isolated {
+            empty_config: strict,
+        },
+    );
+    let a = GitStorage::open(git, &env.root.join("strict.git"), &env.url()).unwrap();
+    let c1 = published(a.publish(None, &[(mpath(P1), b"m".to_vec())]).unwrap());
+    assert_eq!(a.fetch_head().unwrap().as_deref(), Some(c1.as_str()));
+    assert_eq!(a.read(&c1, &mpath(P1)).unwrap().unwrap(), b"m");
+    assert!(a.contains(&c1, &c1).unwrap());
+}

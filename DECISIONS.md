@@ -108,6 +108,23 @@
 - 公司電腦為 2.45.1，符合；建議兩台電腦都升級至當前穩定版。家中電腦版本待確認。
 - 風險 17（fetch 不加 `+` 的跨版本行為）不依賴版本下限解決，改以顯式 ancestry 驗證與帶 old OID 的 `update-ref` 處理（M1 步驟 3）。
 
+## D15 Pull 快轉不執行使用者 Git hook ——老爺 2026-11-26 裁決；已實作
+
+- Amagi 的 Pull 是同步動作，不是開發動作：`merge --ff-only` 一律以空的 hooks 目錄執行（`-c core.hooksPath=<空目錄>`），不執行專案內的 `post-merge` 等 hook。
+- 專案 repo 上的其他命令（rev-parse、bundle、fetch 等）同樣停用 hook 與 fsmonitor（審查 A1）。
+- `EngineConfig.run_user_hooks` 保留為設定項，預設 false；日後若要按專案開啟，需另行設計 UI 並明示風險。
+- 證據：`crates/sync-core/tests/sync.rs` 的 `a1_user_hooks_do_not_run_by_default`；突變檢查拿掉停用設定時該測試失敗。
+
+## D16 撤銷裝置的歷史簽章：只認本機已接受的信任點 ——老爺 2026-11-26 裁決（方案 A）；已實作
+
+- **緣由**：審查 m1-core r1 的 R1——撤銷曾簽署最新 manifest 的裝置後，本機因不再信任其公鑰而無法驗證既有版本，整個專案無法同步、也無法輪替。
+- **決定**：撤銷時把該裝置公鑰移入可信清單的 `revoked`（keystore），之後：
+  - 不再加密給它，也不接受它的新發布。
+  - 它簽署的 manifest，只有在 digest 等於本機 journal 已持久化的信任點時才承認（本機在撤銷前已親自驗證過），可作為輪替新 checkpoint 的基礎。
+  - 它簽署、但本機從未接受的版本（例如撤銷前剛發布、本機還沒 Pull）一律拒絕，回報 `RevokedSigner`，工作區不動；需另行設計明確的復原指令（M2／M3），不自動處理。
+- **未採**：方案 B（撤銷前的簽章一律接受）——裝置遺失或外洩時，撤銷前的內容未必可信；方案 C（撤銷前強制輪替）——撤銷變成跨專案、需連網的多步交易。
+- 證據：`crates/sync-core/tests/sync.rs` 的 `core_r1_*` 三項；突變拿掉「只認信任點」或「驗簽納入撤銷公鑰」皆被抓到。
+
 ## 待老爺決策
 
 | # | 議題 | 天城建議 |

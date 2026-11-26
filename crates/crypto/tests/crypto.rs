@@ -226,8 +226,8 @@ fn seal_and_open_round_trip() {
     let p = payload(&a, &uuid());
     let (env, d) = seal(&p, a.device_id(), a.signing_key()).unwrap();
     let v = open(&env, &signers(&[&a])).unwrap();
-    assert_eq!(v.payload, p);
-    assert_eq!(v.digest, d);
+    assert_eq!(v.payload(), &p);
+    assert_eq!(v.digest(), d);
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn successor_chain_checks() {
 
     let mut p2 = p1.clone();
     p2.generation = 2;
-    p2.previous_manifest_digest = Some(v1.digest.clone());
+    p2.previous_manifest_digest = Some(v1.digest().to_string());
     p2.objects.push(entry(
         ObjectKind::Incremental,
         2,

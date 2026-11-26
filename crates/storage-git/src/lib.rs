@@ -124,12 +124,17 @@ pub trait StorageProvider {
         path: &StoragePath,
         stop_at: Option<&str>,
     ) -> Result<Vec<String>, StorageError>;
+    /// 啟動清理：刪除崩潰後可能殘留的一次性 ref。回傳刪除數量。
+    fn cleanup(&self) -> Result<usize, StorageError>;
 }
 
 /// 以本機 bare 鏡像操作 Git 遠端的 storage。
 pub struct GitStorage {
     git: Git,
     mirror: PathBuf,
+    /// `--git-dir=<鏡像>`：明確指定 repo，不依賴 cwd 探索。
+    /// 使用者若設定 `safe.bareRepository=explicit`，以 cwd 探索 bare repo 會被 Git 拒絕。
+    git_dir_arg: String,
     url: String,
     no_hooks: PathBuf,
     max_file: u64,
@@ -161,8 +166,15 @@ impl GitStorage {
                 .ok_or_else(|| StorageError::Io("鏡像路徑非 Unicode".into()))?;
             git.run_ok(parent, &["init", "--bare", "-q", "-b", "main", m])?;
         }
-        let bare = git.run_ok(mirror, &["rev-parse", "--is-bare-repository"])?;
-        if bare != "true" {
+        let git_dir_arg = format!(
+            "--git-dir={}",
+            mirror
+                .to_str()
+                .ok_or_else(|| StorageError::Io("鏡像路徑非 Unicode".into()))?
+        );
+        // 以 --git-dir 指向非 Git 目錄（例如一般工作目錄的根）時 rev-parse 會失敗，同樣視為非 bare
+        let bare = git.run(mirror, &[&git_dir_arg, "rev-parse", "--is-bare-repository"])?;
+        if !bare.success() || bare.text() != "true" {
             return Err(StorageError::NotBare(mirror.to_path_buf()));
         }
         // 空的 hooks 目錄：避免使用者 global 的 core.hooksPath 在鏡像上執行
@@ -171,6 +183,7 @@ impl GitStorage {
         Ok(GitStorage {
             git,
             mirror: mirror.to_path_buf(),
+            git_dir_arg,
             url: url.to_string(),
             no_hooks,
             max_file: DEFAULT_MAX_FILE_BYTES,
@@ -191,6 +204,7 @@ impl GitStorage {
 
     fn args<'a>(&'a self, hooks: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
         let mut v = vec![
+            self.git_dir_arg.as_str(),
             "-c",
             hooks,
             "-c",
@@ -516,5 +530,19 @@ impl StorageProvider for GitStorage {
         out.lines()
             .map(|l| Self::sha(l.to_string()))
             .collect::<Result<Vec<_>, _>>()
+    }
+
+    fn cleanup(&self) -> Result<usize, StorageError> {
+        let refs = self.run_ok(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/amagi/incoming/",
+        ])?;
+        let mut n = 0;
+        for r in refs.lines().filter(|l| !l.is_empty()) {
+            self.run_ok(&["update-ref", "-d", r])?;
+            n += 1;
+        }
+        Ok(n)
     }
 }

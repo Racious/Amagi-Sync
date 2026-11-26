@@ -1,0 +1,23 @@
+[package]
+name = "amagi-sync-core"
+description = "Amagi Sync：同步核心（Status／Fetch／Pull／Push、manifest 鏈驗證、恢復、新裝置還原）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+amagi-git-adapter = { path = "../git-adapter" }
+amagi-crypto = { path = "../crypto" }
+amagi-storage-git = { path = "../storage-git" }
+amagi-journal = { path = "../journal" }
+uuid = { version = "1", features = ["v4"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# 測試以 SQLite trigger 注入 journal 寫入失敗（R3 殘留項）
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "amagi-keystore"
+description = "Amagi Sync：裝置金鑰與可信裝置清單的本機保存（Windows DPAPI，使用者範圍）、配對與離線復原金鑰"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+amagi-crypto = { path = "../crypto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# 不沿用 workspace 的 unsafe_code = "forbid"：DPAPI 需要 FFI。
+# 全 crate 以 deny 為預設，只有 src/dpapi.rs 一個模組明確允許，且每個 unsafe 區塊附 SAFETY 說明。
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"

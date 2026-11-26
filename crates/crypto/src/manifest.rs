@@ -69,12 +69,22 @@ struct SignedEnvelope {
     signature: String,
 }
 
-/// 已驗簽並通過結構驗證的 manifest。
+/// 已驗簽並通過結構驗證的 manifest。只能由 [`open`] 產生（欄位私有）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedManifest {
-    pub payload: ManifestPayload,
+    payload: ManifestPayload,
     /// SHA-256(payload_json)，供下一代的 `previous_manifest_digest` 引用
-    pub digest: String,
+    digest: String,
+}
+
+impl VerifiedManifest {
+    pub fn payload(&self) -> &ManifestPayload {
+        &self.payload
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
 }
 
 fn is_hex(s: &str, len: usize) -> bool {
@@ -250,6 +260,31 @@ pub fn open(
     payload.validate()?;
     let digest = sha256_hex(env.payload_json.as_bytes());
     Ok(VerifiedManifest { payload, digest })
+}
+
+/// 以已持久化的上一代（generation、digest）檢查 `next` 是否為其直接下一代（S04）。
+pub fn check_follows(
+    project_id: &str,
+    prev_generation: u64,
+    prev_digest: &str,
+    next: &VerifiedManifest,
+) -> Result<(), CryptoError> {
+    if next.payload.project_id != project_id {
+        return Err(CryptoError::BrokenChain("project_id 不同".into()));
+    }
+    if next.payload.generation != prev_generation + 1 {
+        return Err(CryptoError::BrokenChain(format!(
+            "generation 不連續：{} → {}",
+            prev_generation, next.payload.generation
+        )));
+    }
+    if next.payload.previous_manifest_digest.as_deref() != Some(prev_digest) {
+        return Err(CryptoError::BrokenChain(format!(
+            "第 {} 代的前代 digest 與第 {} 代不符",
+            next.payload.generation, prev_generation
+        )));
+    }
+    Ok(())
 }
 
 /// 檢查 `next` 是否為 `prev` 的直接下一代（S04）：同專案、generation + 1、前代 digest 相符。

@@ -114,3 +114,36 @@
   - 未做：r2 複審（待老爺決定）；commit。
 - 基礎層審查 r2（2026-11-26）：Codex 結論 R1 可關閉、O1–O5 達成；R2 另有中風險缺口 R2-a（scp／無 scheme 形式的 query／fragment 未遮罩，token 可進 journal detail，已重現）。天城採納並逕修（中風險、標準修法）：`redact.rs` 改為逐 token 遮罩，涵蓋 scp 與本機路徑；補 1 單元＋1 整合測試；fmt 通過、clippy 0 警告、`cargo test --workspace` 65 通過、0 失敗；突變檢查兩測試皆失敗、還原後全綠。評估見 `-r2-resolution.md`。基礎層審查結案，未送 r3。
 - 未做：commit（待老爺確認）。
+- 步驟 5（`sync-core`，套件名 `amagi-sync-core`，2026-11-26）：
+  - 基礎層小調整：crypto `VerifiedManifest` 欄位私有化、新增 `check_follows`（A6）；`StorageProvider` 新增 `cleanup`（清一次性 ref，A8）。
+  - 新增 `crates/sync-core`：`repo.rs`（專案 repo 操作：只寫 amagi／safety／incoming ref；每次呼叫停用 fsmonitor、自動 gc，預設以空 hooks 目錄停用使用者 hook（A1）；狀態判定含交叉檢查；前置檢查涵蓋非 repo 根目錄、shallow、非 SHA-1、partial clone、merge／cherry-pick／revert／rebase／am／bisect 進行中、submodule、LFS、dirty；bundle v2 標頭解析）、`lib.rs`（`Engine`）。
+  - Fetch：storage head 與 journal 記錄比對（只前進、消失即拒、鏡像重建後仍能偵測回滾）→ 解密驗簽 manifest、分支須與專案選定分支一致 → 自持久化信任點以 `versions_of`＋`check_follows` 逐代驗證（S04）→ 物件逐一驗密文 digest、解密到隔離暫存、驗明文、比對 bundle 標頭 refs 與 prerequisites（A5）、`bundle verify`、以 fsck 抓到一次性 ref 後確認 commit → CAS 前進 amagi ref → `record_trust`。
+  - Push：前置檢查 → dirty 需明確允許（G05）→ 只允許 ahead 或首次 → 可信裝置集合與上一物件收件者不同時強制 checkpoint（D12）→ bundle（大小上限）→ 加密、簽章 → `prepare` → journal `mark_publishing` → `publish_prepared`；被拒重新計畫至多 3 次；結果未知記 `unknown` 並回報。
+  - Pull：Fetch 後僅在選定分支、乾淨、behind 時寫 `refs/amagi/safety/<branch>` 再 `merge --ff-only`；其餘只更新隔離 ref。
+  - `recover`：清一次性 ref、暫存檔，依 planned commit 查證未定案操作（T03、T04）。`restore_new`：在隔離目錄重建、`fsck --full --strict` 後才搬到專案路徑；目標非空即拒絕（G01、D13）。
+  - M1 範圍限制：每專案一個分支（多分支 M2）；新裝置首次信任為 TOFU（D13 的可信 checkpoint 指紋未實作）。
+  - 測試：雙裝置整合 17 項（G01、G02、G04、G05、G09／G10、S02、S04 回滾／分叉／斷鏈、S04 鏡像重建後回滾、R1 重開且無 amagi ref、R1 storage 層級、T01、T02、T04、D12、非選定分支、A1、還原拒絕非空目錄）。
+  - 驗證：`cargo fmt --all -- --check` 通過、`cargo clippy --workspace --all-targets -- -D warnings` 0 警告、`cargo test --workspace` 82 通過、0 失敗。
+  - 突變檢查 15 項：13 項被抓到。2 項未被抓到且原因已查明：①「storage 分支消失」的 journal head 檢查——既有測試中專案層的信任檢查也會擋下；已補 `r1_storage_branch_missing_blocks_first_push_of_another_project`（專案從未信任、只有 storage 曾驗證），重跑後抓到。②「同代不同 digest」的引擎層分叉檢查——拿掉後 journal 的 `record_trust` 仍以 `Fork` 拒絕，屬雙層防線，journal 層已有獨立測試，保留兩層。
+  - 首輪 15 項中 3 項失敗，皆為測試夾具錯誤：bare repo 不能用 `update-index --force-remove`（改用 `--index-info`）；測試環境無提交者身份使 merge 衝突未發生（補 `try_g_id` 並先斷言 `MERGE_HEAD` 存在）；S02 把遠端退回舊 commit 被正確判為回滾（改以新 commit 還原物件）。引擎程式未因此修改。
+  - 未測：G08 missing prerequisite（正常流程中 checkpoint 先套用，無法以公開 API 製造）；bundle 標頭與 manifest 不符（需偽造合法簽章的 bundle，未構造）；G03、G06 rename／刪檔、G07 多分支、G11、S07 crash、T03 真實中斷、T05 大檔、T08。
+  - 老爺裁決（2026-11-26）：Pull 快轉不執行使用者 Git hook，維持預設，記入 `DECISIONS.md` D15。
+- 步驟 6（裝置金鑰，2026-11-26）：
+  - 新增 `crates/keystore`（套件名 `amagi-keystore`）：`dpapi.rs`（Windows DPAPI 使用者範圍、固定 entropy、`CRYPTPROTECT_UI_FORBIDDEN`；解密後把 API 緩衝區清零再 `LocalFree`；本專案**唯一**含 `unsafe` 的模組，每個區塊附 SAFETY 說明；此 crate 不沿用 workspace 的 `forbid`，改為全 crate `deny`、僅此模組 `allow`，另開 `clippy::undocumented_unsafe_blocks = deny`）、`lib.rs`（`KeyStore`：`device.dpapi` 與 `trust.dpapi` 皆 DPAPI 加密——可信清單只含公鑰仍加密，防止被改寫成把攻擊者加入收件者；暫存檔＋rename 寫入；初始化不覆蓋既有金鑰；配對須輸入對方指紋，比對忽略大小寫／空白／連字號；撤銷不能撤自己；離線復原金鑰只回傳祕密一次、不寫入本機，公鑰列入 `recovery`）。
+  - `sync-core`：`TrustSet::with_recovery`——復原金鑰列入加密收件者與物件 `recipients`，但不是簽章者；以復原金鑰建立的 Engine 可 Fetch／Pull／還原，Push 一律拒絕；同一把金鑰不得同時是裝置與復原金鑰。
+  - 測試：keystore 整合 5 項（初始化與不覆蓋、檔案不含任何明文祕密或公鑰識別、竄改任一檔即拒絕、配對指紋、撤銷與復原金鑰）；sync-core 新增 S01（撤銷後新資料無法解開、工作區不變）、S06（僅有復原金鑰的新機器可還原、不能發布、陌生裝置連 Engine 都建不起來）。
+  - 驗證：fmt 通過、clippy 0 警告、`cargo test --workspace` 89 通過、0 失敗。突變檢查 4 項（指紋核對、不能撤銷自己、復原金鑰不能發布、復原金鑰不是簽章者）皆被抓到。
+  - 範圍說明：未使用 Windows 認證管理員（避免測試寫入老爺的系統認證庫，且 DPAPI 檔案可由測試隔離）；資料目錄 ACL 未另設，依賴 `%LOCALAPPDATA%` 預設權限，步驟 7 CLI 須把資料目錄放在該處並於文件載明；`to_bytes()` 等暫存副本未能保證清零（A9）。
+- 步驟 7（命令列介面，2026-11-26）：
+  - 新增 `crates/cli`（套件名 `amagi-sync-cli`，執行檔 `amagi-sync`）：`init`、`device show|export|add|list|revoke|recovery-key`、`storage add|info`、`project add|list`、`status`、`fetch`、`pull`、`push [--allow-dirty]`、`restore`、`history`、`recover`。
+  - 行為：不互動、不提示，需要確認的動作以旗標表達（`--allow-dirty`、`--show-secret`、配對須 `--fingerprint`）；`--json` 時 stdout 只有一個 JSON 物件；exit code 0 成功、1 已安全拒絕、2 參數錯誤（clap）、3 錯誤、4 另一操作持有鎖。所有變更狀態的指令在 `SyncLock` 下執行。資料目錄預設 `%LOCALAPPDATA%\AmagiSync`，可由 `--data-dir`／`AMAGI_SYNC_HOME` 指定。`init` 固定 Git 絕對路徑並顯示路徑與版本請使用者確認（A2）；已初始化不覆蓋。設定檔 `config.json` 只含 Git 路徑與 storage id。M1 每台裝置一個保管庫。不寫 log 檔（A3 以「不落地」處理）。
+  - **實測發現並修正**：老爺的全域 Git 設定 `safe.bareRepository=explicit` 使保管庫鏡像（以 cwd 探索 bare repo）被 Git 拒絕；Isolated 測試環境無此設定，故前面各層測試未發現。`storage-git` 改為每次呼叫帶 `--git-dir=<鏡像>`；`open` 對非 Git 目錄一律回 `NotBare`。補回歸測試 `works_under_safe_bare_repository_explicit`（以含該設定的 Isolated 設定檔執行），突變拿掉 `--git-dir` 時失敗。
+  - 測試：CLI 端到端 4 項（真的執行 `amagi-sync` 執行檔，兩台裝置各自資料目錄、以 Inherit 設定讀老爺的全域 Git 設定）：初始化、設定保管庫、互相配對、Push、`restore` 到中文含空格路徑、反向 Push／Pull、history／storage info／device list；分歧與 dirty 回 1、未登記路徑回 3、缺參數回 2、持有鎖回 4；重複 init 拒絕、URL token 拒絕且不落地、不含於輸出；配對指紋錯誤拒絕、復原金鑰須 `--show-secret` 且祕密不寫入資料目錄、其他指令輸出不含祕密。
+  - 驗證：fmt 通過、clippy 0 警告、`cargo test --workspace` 94 通過、0 失敗；`cargo build --release -p amagi-sync-cli` 成功（`target/release/amagi-sync.exe` 約 4 MB）。
+  - 未做：SourceTree Custom Actions 實測（步驟 10，需老爺操作）；CLI 以復原金鑰還原的流程（引擎已支援，CLI 尚無對應指令）；log 檔。
+- 同步核心審查 r1（2026-11-26）：Codex 報告 `.amagi/reports/2026-11-26-m1-core-r1-review.md` 指出三項必要修正（R1 高：撤銷曾簽署最新版本的裝置後無法同步；R2 中：版本相同時不因裝置集合改變而發布 checkpoint；R3 中：推送成功後讀回失敗被記為 Failed）。天城全數採納；R1 呈老爺裁決，老爺選方案 A（記入 D16）。
+  - 修正：keystore 撤銷改移入 `revoked`；sync-core `TrustSet::full`、已撤銷簽章只認 journal 信任點；Equal 且收件者改變時發布 checkpoint；`confirm_published` 以「遠端含我方 commit」確認、失敗記 Unknown；recover 遠端消失不定案。CLI 載入並顯示 `revoked`。
+  - 驗證：fmt 通過、clippy 0 警告、`cargo test --workspace` 100 通過、0 失敗；新增 6 項回歸測試（含審查方三個反例），突變 5 項皆被抓到。細節見 `-r1-resolution.md`。
+  - 未做：r2 複審（建議送審，待老爺決定）；commit。
+- 同步核心審查 r2（2026-11-26）：Codex 結論 R1、R2 可關閉；R3 另有中風險殘留——「記為 Unknown」本身寫入失敗時被外層改記 Failed（合成 trigger 重現）。天城採納並逕修：新增 `mark_unknown`，不論寫入是否成功都回傳 `PublishUnknown`，操作停在 publishing 可查證；補 1 項測試（dev 相依 rusqlite 注入 trigger）。fmt 通過、clippy 0 警告、`cargo test --workspace` 101 通過、0 失敗；突變被抓到。步驟 5–7 審查結案，未送 r3。評估見 `.amagi/reports/2026-11-26-m1-core-r2-resolution.md`。
+- 未做：commit（待老爺確認）；M1 步驟 8–10。

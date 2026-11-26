@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/git-adapter", "crates/crypto", "crates/storage-git", "crates/journal"]
+members = ["crates/git-adapter", "crates/crypto", "crates/storage-git", "crates/journal", "crates/sync-core", "crates/keystore", "crates/cli"]
 # poc/ 為 M0 隔離驗證，保留作參考，不納入正式 workspace。
 exclude = ["poc"]
 
