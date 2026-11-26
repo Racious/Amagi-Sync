@@ -1,0 +1,20 @@
+[package]
+name = "amagi-journal"
+description = "Amagi Sync：本機 SQLite（專案註冊、信任狀態持久化、操作紀錄）與同機互斥鎖"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+amagi-git-adapter = { path = "../git-adapter" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# 測試需直接竄改 user_version，模擬較新版本的資料庫
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/git-adapter", "crates/crypto", "crates/storage-git", "crates/journal"]
+# poc/ 為 M0 隔離驗證，保留作參考，不納入正式 workspace。
+exclude = ["poc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+thiserror = "2"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"

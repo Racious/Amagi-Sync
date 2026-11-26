@@ -1,0 +1,19 @@
+[package]
+name = "amagi-storage-git"
+description = "Amagi Sync：StorageProvider 的 Git 實作（本機 bare 鏡像 + plumbing + non-force push）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+amagi-git-adapter = { path = "../git-adapter" }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# 只用於 R1 恢復流程的整合測試；正式程式碼不相依 journal
+amagi-journal = { path = "../journal" }
+
+[lints]
+workspace = true

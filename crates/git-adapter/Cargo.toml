@@ -1,0 +1,16 @@
+[package]
+name = "amagi-git-adapter"
+description = "Amagi Sync：以固定可信路徑、argv 方式執行 Git，並遮罩 log 中的敏感資訊"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
