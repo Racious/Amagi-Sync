@@ -274,6 +274,7 @@ A 端另有未選取的 `private-wip` 分支與 `v-local-only` tag，確認其 c
 3. 流式加解密與大小預檢（T05）；明文暫存目錄的 ACL 與啟動清理（S07）。
 4. journal 與互斥鎖、`operation_id` 查詢、中斷恢復（T03、T04）。
    - **必做：信任狀態持久化**（每專案最後可信 generation、manifest digest、storage head，連同專案註冊資訊）。R1 的拒絕判斷在 M1 須以持久化狀態為準，不得只靠記憶體與 amagi ref；真正的重新初始化必須走明確的復原流程，不得由「遠端看起來是空的」自動觸發。
+   - 補動態測試：push 重試途中遠端 manifest 或 storage 分支消失時，重新計畫須拒絕（審查 r2 僅靜態確認此路徑）。
 5. manifest 鏈逐代驗證、回滾／分叉測試、checkpoint 與壓縮（S04、D08）。
 6. 裝置配對、指紋核對、金鑰保存與離線復原金鑰（S01 完整版、S03、S06）。
 7. CLI：`status`／`fetch`／`pull`／`push`，JSON 輸出與 exit code。
