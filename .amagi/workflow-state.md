@@ -5,7 +5,9 @@
 - 2026-11-25 收工：UI 設計方向已核准；M0 可行性驗證 71 檢查點、失敗 0，Codex r1 的 R1 已修。專案 `3258846` 已推 `origin/main`（`https://github.com/Racious/Amagi-Sync.git`）；Vault 條目 `f976886` 已推。
 - 歸檔：UI 工作線 → `.amagi/history/2026-11-25-ui-prototype-3258846.md`。
 - 2026-11-26：軌跡歸檔 `4061dad` 已推；Codex r2 複審完成，R1 於 POC 範圍關閉，無新增必要修正（報告與評估在 `.amagi/reports/2026-11-25-m0-poc-r2-{review,resolution}.md`）。
-- 未完成：`DECISIONS.md` 待老爺決策四項；SourceTree Custom Actions POC；M1 計畫已擬（見下方工作線），待老爺核可。正式前端依企劃排在 M2。
+- 2026-11-26：M1 步驟 1–7 完成並經兩段 Codex 審查結案，`aec08e4`、`a66c405` 已推。
+- 2026-11-27：M1 步驟 8（測試補齊）完成，總審 r1、r2 結案（老爺確認不送 r3），`cargo test --workspace` 116／0；commit 待老爺確認。
+- 未完成：`DECISIONS.md` 待決僅剩 #5（GitHub 測試 repo，步驟 9 需要）；SourceTree Custom Actions（步驟 10）。正式前端依企劃排在 M2。
 
 ## 工作線：M0 技術可行性驗證 POC（2026-11-25 起，進行中：R1 已修並經 r2 複審關閉；SourceTree Custom Actions POC 未做；程式已於 3258846 提交）
 
@@ -44,7 +46,7 @@
 - 步驟 14（文件）：`TASKS.md` M1 第 4 項下新增一條動態測試（push 重試途中信任狀態消失）。本輪無程式修正，未重跑 build／test。
 - 未做：after-task-review（`.amagi/after-task-review.md` 不存在）；commit 待老爺確認。
 
-## 工作線：M1 CLI 同步引擎（2026-11-26 起，規劃中：計畫待老爺核可，尚未執行任何步驟）
+## 工作線：M1 CLI 同步引擎（2026-11-26 起，進行中：步驟 1–8 完成並經三段 Codex 審查結案；步驟 9 待老爺提供 GitHub 測試 repo、步驟 10 待 SourceTree 實機）
 
 ### 範圍
 
@@ -146,4 +148,43 @@
   - 驗證：fmt 通過、clippy 0 警告、`cargo test --workspace` 100 通過、0 失敗；新增 6 項回歸測試（含審查方三個反例），突變 5 項皆被抓到。細節見 `-r1-resolution.md`。
   - 未做：r2 複審（建議送審，待老爺決定）；commit。
 - 同步核心審查 r2（2026-11-26）：Codex 結論 R1、R2 可關閉；R3 另有中風險殘留——「記為 Unknown」本身寫入失敗時被外層改記 Failed（合成 trigger 重現）。天城採納並逕修：新增 `mark_unknown`，不論寫入是否成功都回傳 `PublishUnknown`，操作停在 publishing 可查證；補 1 項測試（dev 相依 rusqlite 注入 trigger）。fmt 通過、clippy 0 警告、`cargo test --workspace` 101 通過、0 失敗；突變被抓到。步驟 5–7 審查結案，未送 r3。評估見 `.amagi/reports/2026-11-26-m1-core-r2-resolution.md`。
-- 未做：commit（待老爺確認）；M1 步驟 8–10。
+- 提交：基礎層 `aec08e4`、同步核心＋金鑰＋CLI `a66c405`，皆已推 `origin/main`（2026-11-27 核對 `git status` 與 `origin/main` 同步）。
+- 步驟 8 子計畫（2026-11-27 開工）：在 `crates/sync-core/tests/` 補整合測試——
+  - G03＋G11：專案 repo 帶 origin／upstream 遠端，Amagi 只依自身 refs 判定；`.git/config`、origin／upstream refs、origin bare repo 前後一致。
+  - G06：刪檔、rename、binary、unicode、空格與 shell 特殊字元檔名，tree 一致且無注入副作用。
+  - G07：多分支登記被拒、tag 不外流、Pull 不切換分支。
+  - G08：合法簽章但 prerequisite 不存在的 manifest → `MissingPrerequisite`，工作區與信任點不變。
+  - T06：storage 物件被刪 → 報錯、本機保留。
+  - S05：storage 全歷史掃描無明文、專案路徑、私鑰。
+  - S07：殘留暫存檔／一次性 ref 由 `recover` 清除；明文暫存只在 `tmp_dir`。
+  - S10：未登記專案不得同步。
+  - T03：上傳中斷（遠端不可達）→ 結果未知、遠端舊版可用、`recover` 定案為未發布、重推成功。
+  - T05：bundle 超過上限 → 預檢停止、遠端不變、暫存無殘留。
+  - T08：離線時 status／fetch 報錯、不推進信任點與隔離 ref。
+- 步驟 8（測試補齊，2026-11-27）：
+  - 新增 `crates/sync-core/tests/coverage.rs`（11 項）；`tests/common/mod.rs` 新增 `run_cfg`（調整 EngineConfig）、`engine_new_err`。產品程式碼未修改。
+  - 首輪 11 項中 2 項失敗，皆為測試本身的錯：T05 把 `history()`（新到舊）當成舊到新；T06 誤以為已擁有全部 commit 的 A 也會因物件缺失報錯（實際略過、回 `NothingToPush`，屬正確行為，改為斷言此點並記為觀察）。
+  - 驗證：`cargo fmt --all -- --check` 通過、`cargo clippy --workspace --all-targets -- -D warnings` 0 警告、`cargo test --workspace` 112 通過、0 失敗（原 101＋11）。
+  - 突變檢查 5 項（暫改 `sync-core/src/lib.rs`、以 `git checkout` 還原）：拿掉 prerequisite 檢查（G08）、拿掉 bundle 上限（T05）、recover 一律判定已落地（T03）、清暫存不看前綴（S07）皆被抓到；「離線讀取失敗當作無分支」（T08）首次**未被抓到**——第二道防線（曾驗證的分支消失）仍會報錯，但錯誤類別變成「信任狀態缺失」。已收緊 T08 為須回報 `SyncError::Storage`，重跑後抓到。
+  - `TASKS.md` 新增 M1 驗收對照表：PASS 19 項（G09、G10 合列一行）、部分 8 項（G07、S03、S04、S07、S08、S10、T05、T08）、NOT RUN：S09、T07、U01–U06。
+  - 觀察：T06 已擁有全部 commit 的裝置不會察覺 storage 物件缺失（待 M2 診斷功能評估）。
+  - 未測：真實行程崩潰、磁碟不足、引擎層 traversal 攻擊、新裝置可信 checkpoint 指紋。
+- M1 總審 r1（2026-11-27）：交辦單 `.amagi/reports/2026-11-27-m1-final-r1-brief.md`；Codex 報告兩項中風險必要修正（R1：G11 首次發布快照被覆蓋，突變存活；R2：G05／G09／G10／T03 驗收表超出實際測試範圍），未發現新產品缺陷。天城全數採納並逕修（中風險、標準修法、無取捨）：
+  - R1：G11 改兩階段快照比對；重演審查方突變被抓到。
+  - R2：新增 `g05_staged_*`、`g09_partial_*`、`g10_rebase_*`；T03 改名並降為「部分」；T05 措辭更正。
+  - **F1（補 G09 案例時發現的產品缺陷）**：Git 2.45.1 的 partial clone 只寫 `remote.origin.promisor`，`repo.rs` 原本只查 `extensions.partialClone`，真實 partial clone 未被拒絕。新增 `is_partial_clone`（兩種設定＋`.promisor` pack 後備）；三層各有測試，突變皆被抓到。
+  - 驗證：fmt 通過、clippy 0 警告、`cargo test --workspace` 115 通過、0 失敗；突變 6 項皆被抓到（細節見 `-r1-resolution.md`）。
+  - 驗收統計：PASS 18、部分 9、NOT RUN：S09、T07、U01–U06。
+  - 老爺裁示送 r2。
+- M1 總審 r2（2026-11-27）：Codex 結論 r1 R1、G10、T03、T05 關閉；兩項中風險必要修正——R2-1 F1 的 pack 後備未檢查 alternates（`clone --shared` 借用 partial 物件庫可越過 preflight，已重現）；R2-2 G05 只比 status 字串、不能證明 index 內容保留（改寫 staged 內容的突變存活）。天城採納並逕修：
+  - R2-1：`repo.rs` 新增 `object_dirs`（以 `count-objects -v` 由 Git 列出 alternates）與 `unquote_c_style`（無法解析即報錯）；G09 新增借用 partial 的 shared clone 拒絕案例，以及借用完整 repo 不誤擋的對照。
+  - R2-2：G05 三個時點改比 `ls-files --stage`＋工作檔位元組；`cat-file` 改指 `<c3>:staged.txt`。
+  - 驗證：`cargo test --workspace` 116 通過、0 失敗；fmt 通過、clippy 0 警告（單元測試模組移到檔尾後重驗）；兩項突變皆被抓到。評估見 `.amagi/reports/2026-11-27-m1-final-r2-resolution.md`。
+  - 天城判斷不需 r3；老爺確認結案（2026-11-27）。
+- after-task-review（步驟 8＋總審 r1／r2；`.amagi/after-task-review.md` 不存在，依全域工作流要點回顧）：
+  - 範圍：步驟 8 計畫列的 G03、G05–G11、S03、S04、S06–S08、S10、T03–T06、T08 皆有對應測試或於驗收表標「部分」並寫明缺口；未把部分覆蓋記為 PASS（r1 R2 曾糾正此點）。
+  - 證據：fmt／clippy／`cargo test --workspace` 116／0 為實跑；突變共 13 項皆被抓到（步驟 8 五項、r1 六項、r2 兩項），突變輸出未存檔。
+  - 產品變更：僅 `repo.rs` 的 partial clone 偵測（F1＋R2-1），r1 交辦單「產品碼未改」的陳述已在 r1 resolution 更正。
+  - 教訓：只斷言「有錯」的測試擋不住錯誤類別漂移（T08）；fixture 若同時具備多層特徵，會掩蓋單層失效（G09 promisor），需拆出只具單一特徵的案例。
+  - 未結案：步驟 9（真實 GitHub）、步驟 10（SourceTree）；T06 storage 損壞偵測待 M2 評估。工作線保留，不歸檔。
+  - 未做：commit／push（待老爺確認）。

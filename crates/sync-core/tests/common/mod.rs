@@ -166,6 +166,51 @@ impl World {
         f(&mut e)
     }
 
+    /// 以調整過的 EngineConfig 執行（例如縮小 bundle 上限）。
+    pub fn run_cfg<R>(
+        &self,
+        dev: &Dev,
+        project: &str,
+        tweak: impl FnOnce(&mut EngineConfig),
+        f: impl FnOnce(&mut Engine<'_, GitStorage>) -> R,
+    ) -> R {
+        let storage = self.storage(dev);
+        let mut j = Journal::open(&dev.db()).unwrap();
+        let mut cfg = self.cfg(dev);
+        tweak(&mut cfg);
+        let mut e = Engine::new(
+            &storage,
+            &mut j,
+            &dev.secret,
+            &self.trust,
+            &cfg,
+            project,
+            self.git(),
+        )
+        .unwrap();
+        f(&mut e)
+    }
+
+    /// 預期 `Engine::new` 失敗，回傳錯誤。
+    pub fn engine_new_err(&self, dev: &Dev, project: &str) -> amagi_sync_core::SyncError {
+        let storage = self.storage(dev);
+        let mut j = Journal::open(&dev.db()).unwrap();
+        let cfg = self.cfg(dev);
+        let err = match Engine::new(
+            &storage,
+            &mut j,
+            &dev.secret,
+            &self.trust,
+            &cfg,
+            project,
+            self.git(),
+        ) {
+            Ok(_) => panic!("Engine::new 應失敗"),
+            Err(e) => e,
+        };
+        err
+    }
+
     // ───────────── 專案 repo 小工具 ─────────────
 
     pub fn init_repo(&self, path: &Path) {

@@ -213,6 +213,60 @@ impl ProjectRepo {
         Ok(full.exists())
     }
 
+    /// partial clone 判定（G09）。Git 2.45 以 `--filter` clone 時只寫 `remote.<name>.promisor=true`，
+    /// 不一定寫 `extensions.partialClone`；兩者皆查，另以 `.promisor` pack 檔作為設定被移除時的後備。
+    /// pack 後備涵蓋本 repo 與經 `objects/info/alternates` 借用的所有物件庫（審查 m1-final r2 R2-1）。
+    fn is_partial_clone(&self) -> Res<bool> {
+        if self
+            .run(&["config", "--get", "extensions.partialClone"])?
+            .success()
+        {
+            return Ok(true);
+        }
+        let promisor = self.run(&[
+            "config",
+            "--type=bool",
+            "--get-regexp",
+            r"^remote\..*\.promisor$",
+        ])?;
+        if promisor.success() && promisor.text().lines().any(|l| l.ends_with(" true")) {
+            return Ok(true);
+        }
+        for dir in self.object_dirs()? {
+            let Ok(rd) = std::fs::read_dir(dir.join("pack")) else {
+                continue;
+            };
+            if rd
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "promisor"))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// 本 repo 實際使用的物件庫：自身 `objects` 目錄，加上 Git 解析出的所有 alternates
+    /// （含巢狀；循環與重複由 Git 處理）。無法解析的 alternates 路徑一律報錯（fail closed）。
+    fn object_dirs(&self) -> Res<Vec<PathBuf>> {
+        let own = PathBuf::from(self.ok(&["rev-parse", "--git-path", "objects"])?);
+        let own = if own.is_absolute() {
+            own
+        } else {
+            self.path.join(own)
+        };
+        let out = self.ok(&["-c", "core.quotepath=false", "count-objects", "-v"])?;
+        let mut dirs = vec![own.clone()];
+        for line in out.lines() {
+            let Some(raw) = line.strip_prefix("alternate: ") else {
+                continue;
+            };
+            let p = PathBuf::from(unquote_c_style(raw)?);
+            dirs.push(if p.is_absolute() { p } else { own.join(p) });
+        }
+        Ok(dirs)
+    }
+
     /// 前置檢查（G05、G09、G10、object format）。
     pub fn preflight(&self, branch: &str) -> Res<Preflight> {
         let mut pf = Preflight::default();
@@ -238,10 +292,7 @@ impl ProjectRepo {
         if self.ok(&["rev-parse", "--show-object-format"])? != "sha1" {
             pf.unsupported.push("只支援 SHA-1 repo".into());
         }
-        if self
-            .run(&["config", "--get", "extensions.partialClone"])?
-            .success()
-        {
+        if self.is_partial_clone()? {
             pf.unsupported.push("partial clone 不支援".into());
         }
         for (name, what) in [
@@ -296,6 +347,49 @@ impl ProjectRepo {
     }
 }
 
+/// 解開 Git 的 C-style 引號路徑（`core.quotepath=false` 下仍可能因 `"`、`\`、控制字元而加引號）。
+/// 未加引號者原樣回傳；格式不符即報錯。
+fn unquote_c_style(s: &str) -> Res<String> {
+    let bad = || SyncError::Unexpected(format!("無法解析 Git 輸出的路徑：{s:?}"));
+    let Some(inner) = s.strip_prefix('"') else {
+        return Ok(s.to_string());
+    };
+    let inner = inner.strip_suffix('"').ok_or_else(bad)?;
+    let b = inner.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let c = *b.get(i + 1).ok_or_else(bad)?;
+        i += 2;
+        out.push(match c {
+            b'\\' => b'\\',
+            b'"' => b'"',
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'f' => 0x0c,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 0x0b,
+            b'0'..=b'3' => {
+                let oct = b.get(i - 1..i + 2).ok_or_else(bad)?;
+                if !oct.iter().all(|d| (b'0'..=b'7').contains(d)) {
+                    return Err(bad());
+                }
+                i += 2;
+                (oct[0] - b'0') * 64 + (oct[1] - b'0') * 8 + (oct[2] - b'0')
+            }
+            _ => return Err(bad()),
+        });
+    }
+    String::from_utf8(out).map_err(|_| bad())
+}
+
 /// 讀 bundle 標頭；只接受 v2（SHA-1）。
 pub fn read_bundle_header(path: &Path) -> Res<BundleHeader> {
     let f = std::fs::File::open(path).map_err(|e| SyncError::Io(e.to_string()))?;
@@ -339,6 +433,29 @@ pub fn read_bundle_header(path: &Path) -> Res<BundleHeader> {
                 return Err(SyncError::BundleMismatch("bundle ref SHA 格式錯誤".into()));
             }
             hdr.refs.push((sha.to_string(), name.to_string()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unquote_c_style;
+
+    #[test]
+    fn unquote_c_style_paths() {
+        assert_eq!(unquote_c_style("C:/a b/objects").unwrap(), "C:/a b/objects");
+        assert_eq!(
+            unquote_c_style(r#""C:/partial \347\251\272\346\240\274/.git/objects""#).unwrap(),
+            "C:/partial 空格/.git/objects"
+        );
+        assert_eq!(unquote_c_style(r#""a\\b\"c\td""#).unwrap(), "a\\b\"c\td");
+        for bad in [
+            r#""unterminated"#,
+            r#""bad \q""#,
+            r#""oct \39""#,
+            r#""\377""#,
+        ] {
+            assert!(unquote_c_style(bad).is_err(), "{bad}");
         }
     }
 }

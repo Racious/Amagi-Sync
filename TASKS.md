@@ -267,6 +267,58 @@ A 端另有未選取的 `private-wip` 分支與 `v-local-only` tag，確認其 c
 17. **fetch 不加 `+` 是否保證只能 fast-forward**：本機 Git 2.45.1 實測會拒絕，但審查方指出官方文件對 `refs/heads`、`refs/tags` 以外的描述與此不一致，不可視為跨版本保證。
 18. `poc/work/` 每跑一次增加約 5 MB，不會自動清除；`poc/target/` 約 560 MB。
 
+## M1 CLI 同步引擎（2026-11-26 起）
+
+### 如何重跑
+
+```powershell
+cargo test --workspace
+```
+
+- 全部為合成 repo、執行時產生的測試金鑰、本機 bare storage；不連網。
+- 2026-11-27 步驟 8 及總審 r1、r2 修正後：116 項通過、0 失敗；`cargo fmt --all -- --check` 通過、`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
+
+### 驗收對照（本機合成環境；不替代 Windows 兩機、真實 GitHub、SourceTree）
+
+測試檔：`crates/sync-core/tests/sync.rs`（以下簡稱 sync）、`crates/sync-core/tests/coverage.rs`（coverage）、`crates/cli/tests/cli.rs`（cli）、各 crate 自身測試。
+
+| ID | 結果 | 依據 | 範圍說明 |
+|---|---|---|---|
+| G01 | PASS | sync `g01_*`、cli | 新裝置以隔離目錄重建、fsck 後才搬入；未選分支不外流 |
+| G02 | PASS | sync `g02_*` | 三輪往返、無 merge commit、增量小於 checkpoint |
+| G03 | PASS | coverage `g03_g11_*` | 已推 Gitea、未推 origin；只推 origin 的 commit 對 Amagi 仍為 ahead |
+| G04 | PASS | sync `g04_*` | 五種狀態；分歧與無共同歷史不覆蓋 |
+| G05 | PASS | sync `g05_*`、coverage `g05_staged_*`、cli | untracked／unstaged／staged 三種：Push 需 `--allow-dirty` 且只發布已提交 commit；拒絕、發布、Pull 拒絕前後皆比對 index（`ls-files --stage` 的 mode／blob／stage）與工作檔位元組 |
+| G06 | PASS | coverage `g06_*` | 刪檔、rename、binary、中文／日文／emoji／空格、`$()`、反引號、`;&`、`--upload-pack=`、`-n` 等檔名；tree 與位元組一致、無注入副作用 |
+| G07 | 部分 | coverage `g07_*`、sync `pull_not_on_branch_*` | 只同步一個選定分支（可為非預設分支），tag 不外流、Pull 不切分支；多分支登記明確拒絕。**多分支與「選定 tag」M1 未支援**（M2） |
+| G08 | PASS | coverage `g08_*` | 合法簽章但 prerequisite 缺失 → `MissingPrerequisite`，工作區、隔離 ref、信任點不變 |
+| G09、G10 | PASS | sync `g09_g10_*`、coverage `g09_partial_*`、`g10_rebase_*` | LFS、submodule、shallow、unborn、partial clone（真實 `--filter` clone、僅設定、僅 `.promisor` pack、經 alternates 借用 partial 物件庫四種；借用完整 repo 的 shared clone 不誤擋）、merge／rebase-merge／rebase-apply 進行中；原狀態保留。**cherry-pick／revert／bisect 進行中只有程式路徑、未以測試觸發** |
+| G11 | PASS | coverage `g03_g11_*` | 兩階段比對：首次發布＋Status 前後、增量 Push／Pull／Fetch／Recover 前後，`.git/config` 位元組、origin／upstream 追蹤 ref、兩個遠端 refs 皆不變。只看 logical refs，不觀測遠端物件庫的孤兒物件 |
+| S01 | PASS | sync `s01_*`、crypto | 撤銷後新資料無法解開 |
+| S02 | PASS | sync `s02_*`、crypto | 密文、manifest、簽章者竄改 |
+| S03 | 部分 | sync `s02_*`（未受信任簽章者）、crypto（冒名）、keystore（配對須核對指紋）| 未另設獨立情境 |
+| S04 | 部分 | sync `s04_*` | 已配對裝置偵測回滾、分叉、斷鏈、鏡像重建後回滾；**新裝置首次信任為 TOFU**（D13 的可信 checkpoint 指紋未實作） |
+| S05 | PASS | coverage `s05_*` | storage 全歷史每個 blob 皆為 age 密文；不含合成明文、檔名、專案路徑、device_id、私鑰前綴、bundle 標頭；commit 為通用身份。只比對已知標記，不等於完整秘密掃描 |
+| S06 | PASS | sync `s06_*`、keystore | 復原金鑰可還原、不能發布 |
+| S07 | 部分 | coverage `s07_*`、sync `t04_*` | `recover` 清除殘留暫存檔與兩處一次性 ref、不刪非本程式檔案；明文只在 `tmp_dir`。**未設 ACL、刪除不等於安全抹除、未測真實行程崩潰** |
+| S08 | 部分 | storage（allowlist、異常 tree 項目）、git-adapter（分支名稱驗證）、sync `apply_object` 標頭比對 | 未以引擎層構造 traversal 攻擊 |
+| S09 | NOT RUN | — | 需真實 GitHub（步驟 9） |
+| S10 | 部分 | coverage `s10_*` | 未登記專案、不在可信集合的裝置皆拒絕；企業控制面不在本工具範圍 |
+| T01 | PASS | sync `t01_*` | 決定性交錯 |
+| T02 | PASS | sync `t02_*` | |
+| T03 | 部分 | coverage `t03_remote_unreachable_before_publish_*` | **發布前**遠端不可達 → `PublishUnknown`；遠端無半發布、舊版可 Pull；`recover` 定案為未發布；重推成功。**未測傳輸途中斷線（遠端已收到部分資料）**，需故障注入，列為後續驗證 |
+| T04 | PASS | sync `t04_*`、`core_r3_*` | |
+| T05 | 部分 | coverage `t05_*`、storage（`with_limits` 縮尺測試） | 以縮小上限驗證「超限於發布前停止、遠端不變、暫存清除」；90 MiB 為設定值，**未以實際 90 MiB 資料實跑；磁碟不足未測** |
+| T06 | PASS | coverage `t06_*` | 物件被刪 → 需要該物件的裝置報錯、本機不變；補回後恢復 |
+| T07 | NOT RUN | — | 多專案批次屬 M2 |
+| T08 | 部分 | coverage `t08_*` | 離線時 status／fetch／pull 一律回報 storage 連線錯誤，不推進信任點、隔離 ref、storage head。**未提供「以快取顯示並標記 stale」的離線狀態**（UI 層，M2） |
+| U01–U06 | NOT RUN | — | 需 SourceTree、兩台 Windows、安裝程式 |
+
+### 步驟 8 觀察
+
+- T06：已擁有全部 commit 的裝置，Fetch 會略過缺失物件，不會察覺 storage 損壞；只有需要該物件的裝置（新裝置、落後裝置）才會報錯。是否要加「storage 完整性檢查」指令，待 M2 診斷功能一併評估。
+- T08 突變檢查顯示「離線」有兩道防線（讀取失敗、以及「曾驗證的分支消失」）；測試已收緊為須回報連線錯誤，避免把斷線誤報成竄改。
+
 ## M1 建議下一步
 
 1. 建立 cargo workspace，依 `ARCHITECTURE.md` §5 切出 `git-adapter`、`crypto`、`storage-git`、`sync-core`、`cli`，把 POC 情境改寫為 `cargo test` 整合測試。
