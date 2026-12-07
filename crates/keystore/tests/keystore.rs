@@ -153,3 +153,104 @@ fn revoke_and_recovery_key() {
         assert!(!String::from_utf8_lossy(&bytes).contains("AGE-SECRET-KEY"));
     }
 }
+
+// ───────────── D20：信任清單檔的匯入規則 ─────────────
+
+/// 兩個獨立的 keystore（A、B）；回傳 (目錄, A, B, A 的公開, B 的公開)。
+fn two_stores() -> (
+    tempfile::TempDir,
+    KeyStore,
+    KeyStore,
+    amagi_crypto::DevicePublic,
+    amagi_crypto::DevicePublic,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = KeyStore::new(&tmp.path().join("a"));
+    let b = KeyStore::new(&tmp.path().join("b"));
+    let pa = a.init_device().unwrap();
+    let pb = b.init_device().unwrap();
+    (tmp, a, b, pa, pb)
+}
+
+fn open(bytes: &[u8]) -> amagi_crypto::VerifiedTrustBundle {
+    amagi_crypto::open_trust_bundle(bytes).unwrap()
+}
+
+#[test]
+fn d20_import_requires_fingerprint_for_unknown_signer_and_keeps_local_revocations() {
+    let (_tmp, a, b, pa, pb) = two_stores();
+    let c = DeviceSecret::generate().public();
+    a.add_device(&pb, &pb.fingerprint()).unwrap();
+    a.add_device(&c, &c.fingerprint()).unwrap();
+    let bundle = open(&a.sign_trust_bundle(None, vec![], 1).unwrap());
+    // B 尚未信任 A：沒有指紋或指紋錯誤 → 拒絕
+    assert!(matches!(
+        b.plan_trust_import(&bundle, None),
+        Err(KeyStoreError::FingerprintRequired)
+    ));
+    assert!(matches!(
+        b.plan_trust_import(&bundle, Some(&pb.fingerprint())),
+        Err(KeyStoreError::FingerprintMismatch)
+    ));
+    // 正確指紋 → 取得整份清單（不寫入，直到 apply）
+    let before = b.load_trust().unwrap();
+    let t = b
+        .plan_trust_import(&bundle, Some(&pa.fingerprint().to_lowercase()))
+        .unwrap();
+    assert_eq!(b.load_trust().unwrap(), before);
+    assert_eq!(t.devices.len(), 3);
+    b.apply_trust(&t).unwrap();
+    assert_eq!(b.load_trust().unwrap(), t);
+    // B 撤銷 C 後，再匯入 A 的舊清單（仍列 C 為裝置）：C 維持撤銷，A 已可信因此不需指紋
+    b.revoke_device(&c.device_id).unwrap();
+    let t = b.plan_trust_import(&bundle, None).unwrap();
+    assert!(!t.devices.iter().any(|d| d.device_id == c.device_id));
+    assert!(t.revoked.iter().any(|d| d.device_id == c.device_id));
+    // 已可信者提供錯誤指紋仍拒絕
+    assert!(matches!(
+        b.plan_trust_import(&bundle, Some(&c.fingerprint())),
+        Err(KeyStoreError::FingerprintMismatch)
+    ));
+}
+
+#[test]
+fn d20_import_refuses_revoked_signer_self_missing_self_revoked_and_key_mismatch() {
+    let (_tmp, a, b, pa, pb) = two_stores();
+    // 本機不在清單 devices 內
+    let bundle = open(&a.sign_trust_bundle(None, vec![], 1).unwrap());
+    assert!(matches!(
+        b.plan_trust_import(&bundle, Some(&pa.fingerprint())),
+        Err(KeyStoreError::NotInBundle)
+    ));
+    // 清單把本機列為撤銷
+    a.add_device(&pb, &pb.fingerprint()).unwrap();
+    a.revoke_device(&pb.device_id).unwrap();
+    let bundle = open(&a.sign_trust_bundle(None, vec![], 1).unwrap());
+    assert!(matches!(
+        b.plan_trust_import(&bundle, Some(&pa.fingerprint())),
+        Err(KeyStoreError::SelfRevokedInBundle)
+    ));
+    // 簽署者已被本機撤銷
+    let (_tmp2, a2, b2, pa2, pb2) = two_stores();
+    a2.add_device(&pb2, &pb2.fingerprint()).unwrap();
+    b2.add_device(&pa2, &pa2.fingerprint()).unwrap();
+    b2.revoke_device(&pa2.device_id).unwrap();
+    let bundle = open(&a2.sign_trust_bundle(None, vec![], 1).unwrap());
+    assert!(matches!(
+        b2.plan_trust_import(&bundle, Some(&pa2.fingerprint())),
+        Err(KeyStoreError::SignerRevoked)
+    ));
+    // 同一 device_id 公鑰不同（本機記錄的 C 與清單中的 C 不同）
+    let (_tmp3, a3, b3, pa3, pb3) = two_stores();
+    a3.add_device(&pb3, &pb3.fingerprint()).unwrap();
+    let c = DeviceSecret::generate().public();
+    let mut c_forged = DeviceSecret::generate().public();
+    c_forged.device_id = c.device_id.clone();
+    a3.add_device(&c_forged, &c_forged.fingerprint()).unwrap();
+    b3.add_device(&c, &c.fingerprint()).unwrap();
+    let bundle = open(&a3.sign_trust_bundle(None, vec![], 1).unwrap());
+    assert!(matches!(
+        b3.plan_trust_import(&bundle, Some(&pa3.fingerprint())),
+        Err(KeyStoreError::KeyMismatch(_))
+    ));
+}

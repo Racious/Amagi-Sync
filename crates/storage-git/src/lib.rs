@@ -8,6 +8,7 @@
 //! - 取得遠端 head：先抓到一次性 ref，**顯式**驗證新 head 是舊 head 的後代，
 //!   再以帶 old OID 的 `update-ref` 前進追蹤 ref。不依賴 fetch 不加 `+` 的隱含行為（風險 17）。
 //! - 每次取得 head 都檢查整棵 tree：只能有 allowlist 路徑、且皆為一般檔案（S05、S08）。
+//! - 連不上遠端（`ls-remote`／`fetch` 失敗）回 [`StorageError::Unreachable`]，供上層區分「離線」與竄改類錯誤（D19）。
 
 mod path;
 
@@ -52,14 +53,41 @@ pub enum StorageError {
     NonLinearHistory(String),
     #[error("storage URL 無效：{0}")]
     BadUrl(#[from] UrlError),
-    #[error("待發布 commit 與準備時不符或已不在鏡像中")]
-    StalePrepared,
+    /// `detail`：判定依據的診斷（已遮罩的 Git exit code／stderr，或比對到的 parent）；不影響分類。
+    #[error("待發布 commit 與準備時不符或已不在鏡像中{}", stale_detail(.detail))]
+    StalePrepared { detail: Option<String> },
     #[error("鏡像不是 bare repository：{0}")]
     NotBare(PathBuf),
     #[error("Git 輸出無法解析：{0}")]
     Unexpected(String),
     #[error("I/O 錯誤：{0}")]
     Io(String),
+    /// 連不上保管庫遠端：`ls-remote`／`fetch` 指令本身失敗（網路、認證、遠端不存在等）。
+    /// 訊息與原本的 Git 錯誤相同；呼叫端以 [`StorageError::is_unreachable`] 判別，不得比對字串（D19）。
+    #[error(transparent)]
+    Unreachable(GitError),
+}
+
+fn stale_detail(detail: &Option<String>) -> String {
+    match detail {
+        Some(d) => format!("（{d}）"),
+        None => String::new(),
+    }
+}
+
+impl StorageError {
+    /// 是否屬於「連不上保管庫」這一類。回滾、改寫、tree 不合規、解析失敗等一律為 `false`。
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, StorageError::Unreachable(_))
+    }
+}
+
+/// 遠端指令（`ls-remote`／`fetch`）的失敗歸為「連不上保管庫」；無法啟動 Git 等本機問題維持原分類。
+fn remote_failure(e: StorageError) -> StorageError {
+    match e {
+        StorageError::Git(g @ GitError::Failed { .. }) => StorageError::Unreachable(g),
+        other => other,
+    }
 }
 
 /// 發布結果。網路中斷等「結果未知」以 `Err` 回傳，呼叫端須以 [`StorageProvider::contains`] 查證。
@@ -202,6 +230,14 @@ impl GitStorage {
         &self.mirror
     }
 
+    /// 以與發布相同的 Git 設定與認證（同一鏡像、同一 URL）執行 `ls-remote`，確認遠端可存取。
+    /// 只讀取遠端 ref 清單，不寫入鏡像或遠端；失敗回 [`StorageError::Unreachable`]（訊息已遮罩）。
+    pub fn check_remote_access(&self) -> Result<(), StorageError> {
+        self.run_ok(&["ls-remote", "--", &self.url, REMOTE_BRANCH])
+            .map(|_| ())
+            .map_err(remote_failure)
+    }
+
     fn args<'a>(&'a self, hooks: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
         let mut v = vec![
             self.git_dir_arg.as_str(),
@@ -287,7 +323,9 @@ impl GitStorage {
 
 impl StorageProvider for GitStorage {
     fn fetch_head(&self) -> Result<Option<String>, StorageError> {
-        let ls = self.run_ok(&["ls-remote", "--", &self.url, REMOTE_BRANCH])?;
+        let ls = self
+            .run_ok(&["ls-remote", "--", &self.url, REMOTE_BRANCH])
+            .map_err(remote_failure)?;
         if ls.is_empty() {
             return Ok(None);
         }
@@ -302,7 +340,8 @@ impl StorageProvider for GitStorage {
                 "--",
                 &self.url,
                 &spec,
-            ])?;
+            ])
+            .map_err(remote_failure)?;
             let new = Self::sha(self.run_ok(&["rev-parse", "--verify", &incoming])?)?;
             let old = self.rev_opt(TRACKING_REF)?;
             if let Some(old) = &old {
@@ -369,7 +408,13 @@ impl StorageProvider for GitStorage {
         }
         let out = self.run(&["cat-file", "blob", &blob])?;
         if !out.success() {
-            return Err(StorageError::Unexpected("讀取 blob 失敗".into()));
+            // 分類不變；保留經遮罩的 exit code 與 stderr（全套並行時曾在此偶發失敗，原本無任何診斷）
+            let diag = GitError::Failed {
+                args: format!("cat-file blob {blob}"),
+                code: out.code,
+                stderr: amagi_git_adapter::redact_text(out.stderr.trim()),
+            };
+            return Err(StorageError::Unexpected(format!("讀取 blob 失敗：{diag}")));
         }
         Ok(Some(out.stdout))
     }
@@ -464,7 +509,16 @@ impl StorageProvider for GitStorage {
         let commit = Self::sha(prepared.commit.clone())?;
         let parents = self.run(&["rev-list", "--parents", "-n", "1", &commit])?;
         if !parents.success() {
-            return Err(StorageError::StalePrepared);
+            // 分類不變（仍為 StalePrepared），但保留經遮罩的 exit code 與 stderr：
+            // 非零退出不一定代表 commit 已消失（審查曾見 exit -1、stderr 空白的子行程異常）
+            let diag = GitError::Failed {
+                args: format!("rev-list --parents -n 1 {commit}"),
+                code: parents.code,
+                stderr: amagi_git_adapter::redact_text(parents.stderr.trim()),
+            };
+            return Err(StorageError::StalePrepared {
+                detail: Some(diag.to_string()),
+            });
         }
         let line = parents.text();
         let mut it = line.split(' ');
@@ -472,7 +526,11 @@ impl StorageProvider for GitStorage {
         let parent: Vec<&str> = it.collect();
         let expected: Vec<&str> = prepared.base.iter().map(String::as_str).collect();
         if listed != Some(commit.as_str()) || parent != expected {
-            return Err(StorageError::StalePrepared);
+            return Err(StorageError::StalePrepared {
+                detail: Some(format!(
+                    "rev-list 回報 {line:?}，準備時的 base 為 {expected:?}"
+                )),
+            });
         }
         let spec = format!("{commit}:{REMOTE_BRANCH}");
         let out = self.run(&["push", "--porcelain", "--", &self.url, &spec])?;

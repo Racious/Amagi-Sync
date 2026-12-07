@@ -5,12 +5,18 @@
 //! - 寫入採「暫存檔 → rename」，避免寫到一半留下損毀檔。
 //! - 資料目錄應位於 `%LOCALAPPDATA%` 之下（預設只有本人可讀寫）；本 crate 不另設 ACL。
 //! - 離線復原金鑰的祕密只回傳給呼叫端顯示一次，**不**寫入本機。
+//! - 信任清單檔（D20）：[`KeyStore::sign_trust_bundle`] 以本機裝置金鑰簽署完整可信清單（只含公開資訊）；
+//!   [`KeyStore::plan_trust_import`] 只計算匯入後的清單、不寫入，[`KeyStore::apply_trust`] 才寫入。
+//!   匯入採「新增合併＋撤銷聯集」：只會新增成員與撤銷，清單缺席不等於移除（D20 修訂）。
 
 mod dpapi;
 
 use std::path::{Path, PathBuf};
 
-use amagi_crypto::{DevicePublic, DeviceSecret};
+use amagi_crypto::{
+    seal_trust_bundle, DevicePublic, DeviceSecret, ProjectAnchor, TrustBundlePayload,
+    VerifiedTrustBundle, TRUST_BUNDLE_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -38,6 +44,16 @@ pub enum KeyStoreError {
     UnknownDevice,
     #[error("不能撤銷本機自己")]
     CannotRevokeSelf,
+    #[error("信任清單的簽署裝置不在本機可信清單中：須輸入簽署裝置的指紋核對")]
+    FingerprintRequired,
+    #[error("信任清單的簽署裝置已被本機撤銷，拒絕匯入")]
+    SignerRevoked,
+    #[error("本機不在信任清單的可信裝置之列，拒絕匯入（請先在簽署裝置上加入本機）")]
+    NotInBundle,
+    #[error("信任清單把本機列為已撤銷，拒絕匯入")]
+    SelfRevokedInBundle,
+    #[error("信任清單與本機記錄的同一裝置公鑰不同（device_id {0}），拒絕匯入")]
+    KeyMismatch(String),
     #[error("格式錯誤：{0}")]
     Format(String),
     #[error(transparent)]
@@ -191,6 +207,145 @@ impl KeyStore {
             return Err(KeyStoreError::UnknownDevice);
         }
         self.save_trust(&t)
+    }
+
+    /// 以本機裝置金鑰簽署信任清單檔（D20）：完整可信清單＋保管庫 URL＋各專案錨點。只含公開資訊。
+    pub fn sign_trust_bundle(
+        &self,
+        storage_url: Option<String>,
+        projects: Vec<ProjectAnchor>,
+        created_at: u64,
+    ) -> Res<Vec<u8>> {
+        let me = self.load_device()?;
+        let t = self.load_trust()?;
+        let payload = TrustBundlePayload {
+            format_version: TRUST_BUNDLE_VERSION,
+            signer: me.public(),
+            created_at,
+            devices: t.devices,
+            recovery: t.recovery,
+            revoked: t.revoked,
+            storage_url,
+            projects,
+        };
+        Ok(seal_trust_bundle(&payload, &me)?)
+    }
+
+    /// 計算匯入信任清單後的可信清單，**不寫入**（D20 決定 5）。任一條件不符即回錯：
+    /// - 簽署者已被本機撤銷 → [`KeyStoreError::SignerRevoked`]
+    /// - 簽署者不在本機可信裝置中：必須提供指紋且相符；已在其中：可不提供，提供則須相符
+    /// - 同一 device_id 在本機與清單中的公鑰不同 → [`KeyStoreError::KeyMismatch`]
+    /// - 清單把本機列為撤銷 → [`KeyStoreError::SelfRevokedInBundle`]；本機不在清單裝置中 → [`KeyStoreError::NotInBundle`]
+    ///
+    /// 套用規則為「新增合併＋撤銷聯集」（D20 修訂，M2 r1 審查 R4）：
+    /// - revoked ＝ 本機已撤銷 ∪ 清單所列撤銷（單調，只增不減）；
+    /// - devices／recovery ＝（本機既有 ∪ 清單所列）扣除上述 revoked。
+    ///
+    /// 清單缺席不等於移除：較舊的有效清單不會移除後來加入的成員；要移除須明確撤銷。
+    /// 清單把本機仍信任的裝置列為撤銷時，該裝置移入 revoked。
+    pub fn plan_trust_import(
+        &self,
+        bundle: &VerifiedTrustBundle,
+        confirmed_fingerprint: Option<&str>,
+    ) -> Res<TrustConfig> {
+        let me = self.load_device()?.public();
+        let local = self.load_trust()?;
+        let b = bundle.payload();
+        let signer = &b.signer;
+        if local
+            .revoked
+            .iter()
+            .any(|d| d.device_id == signer.device_id)
+        {
+            return Err(KeyStoreError::SignerRevoked);
+        }
+        // 同一 device_id 的公鑰必須一致（不論在哪個清單），否則可能是金鑰替換
+        let local_all: Vec<&DevicePublic> = local
+            .devices
+            .iter()
+            .chain(local.recovery.iter())
+            .chain(local.revoked.iter())
+            .chain(std::iter::once(&me))
+            .collect();
+        for d in b
+            .devices
+            .iter()
+            .chain(b.recovery.iter())
+            .chain(b.revoked.iter())
+        {
+            if local_all
+                .iter()
+                .any(|l| l.device_id == d.device_id && *l != d)
+            {
+                return Err(KeyStoreError::KeyMismatch(d.device_id.clone()));
+            }
+        }
+        let signer_trusted = local.devices.contains(signer);
+        match confirmed_fingerprint {
+            Some(fp) => {
+                if normalize_fp(fp) != normalize_fp(&signer.fingerprint()) {
+                    return Err(KeyStoreError::FingerprintMismatch);
+                }
+            }
+            None if signer_trusted => {}
+            None => return Err(KeyStoreError::FingerprintRequired),
+        }
+        if b.revoked.iter().any(|d| d.device_id == me.device_id) {
+            return Err(KeyStoreError::SelfRevokedInBundle);
+        }
+        if !b.devices.contains(&me) {
+            return Err(KeyStoreError::NotInBundle);
+        }
+        // 撤銷聯集（單調）：本機已撤銷 ∪ 清單所列撤銷
+        let mut revoked = local.revoked.clone();
+        for d in &b.revoked {
+            if !revoked.iter().any(|r| r.device_id == d.device_id) {
+                revoked.push(d.clone());
+            }
+        }
+        // 清單把本機仍信任的裝置列為撤銷：上面已以清單的公鑰併入 revoked（公鑰一致已於前面檢查）
+        let is_revoked = |d: &DevicePublic| revoked.iter().any(|r| r.device_id == d.device_id);
+        // 新增合併：本機既有 ∪ 清單所列，再扣除撤銷聯集。清單缺席不等於移除（M2 r1 審查 R4：
+        // 較舊但簽章有效的清單不得靜默移除較新加入的成員）。
+        let merge = |local_list: &[DevicePublic], bundle_list: &[DevicePublic]| {
+            let mut out: Vec<DevicePublic> = vec![];
+            for d in local_list.iter().chain(bundle_list.iter()) {
+                if !is_revoked(d) && !out.iter().any(|x| x.device_id == d.device_id) {
+                    out.push(d.clone());
+                }
+            }
+            out
+        };
+        Ok(TrustConfig {
+            devices: merge(&local.devices, &b.devices),
+            recovery: merge(&local.recovery, &b.recovery),
+            revoked,
+        })
+    }
+
+    /// 寫入可信清單（以 plan 結果整檔寫入；合併已在 plan 完成）。呼叫端須先以 [`Self::plan_trust_import`] 取得並檢查過；
+    /// 此處再確認本機仍在 devices、且三個清單的 device_id 互不重複。
+    pub fn apply_trust(&self, t: &TrustConfig) -> Res<()> {
+        let me = self.load_device()?;
+        if !t.devices.iter().any(|d| d.device_id == me.device_id()) {
+            return Err(KeyStoreError::NotInBundle);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for d in t
+            .devices
+            .iter()
+            .chain(t.recovery.iter())
+            .chain(t.revoked.iter())
+        {
+            d.parse_keys()?;
+            if !ids.insert(d.device_id.as_str()) {
+                return Err(KeyStoreError::Format(format!(
+                    "device_id 重複：{}",
+                    d.device_id
+                )));
+            }
+        }
+        self.save_trust(t)
     }
 
     /// 產生離線復原金鑰：公鑰加入可信清單（只作收件者），祕密只回傳一次供使用者離線保存。

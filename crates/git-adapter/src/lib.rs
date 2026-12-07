@@ -43,7 +43,7 @@ pub enum GitError {
     TooOld { found: GitVersion, min: GitVersion },
     #[error("無法啟動 Git：{0}")]
     Spawn(String),
-    #[error("git {args} 失敗（exit {code}）：{stderr}")]
+    #[error("git {args} 失敗（{}）：{}", describe_exit(.code), describe_stderr(.stderr))]
     Failed {
         /// 已遮罩
         args: String,
@@ -51,6 +51,39 @@ pub enum GitError {
         /// 已遮罩並截斷
         stderr: String,
     },
+}
+
+/// 子行程沒有 exit code 時（Unix 上被訊號終止）[`GitOutput::code`] 的值。
+/// Windows 的行程一律有 exit code：該平台上出現 `-1` 代表行程**實際**以 0xFFFFFFFF 結束，不是「無法取得」。
+pub const NO_EXIT_CODE: i32 = i32::MIN;
+
+/// 診斷用的 exit code 說明：區分「無 exit code」、一般 exit code，以及 Windows 上的負值
+/// （另以十六進位呈現；0xC0000000 以上為 NTSTATUS，表示行程異常終止，例如 0xC0000142 DLL 初始化失敗）。
+pub fn describe_exit(code: &i32) -> String {
+    let code = *code;
+    if code == NO_EXIT_CODE {
+        return "無 exit code：行程被訊號終止".into();
+    }
+    if code >= 0 {
+        return format!("exit {code}");
+    }
+    let hex = code as u32;
+    let note = if code == -1 {
+        "；行程實際回傳的結束碼，非無法取得"
+    } else if hex >= 0xC000_0000 {
+        "；NTSTATUS，行程異常終止"
+    } else {
+        ""
+    };
+    format!("exit {code}＝0x{hex:08X}{note}")
+}
+
+fn describe_stderr(stderr: &str) -> String {
+    if stderr.trim().is_empty() {
+        "（stderr 空白）".into()
+    } else {
+        stderr.to_string()
+    }
 }
 
 /// 已驗證的 Git 執行檔：絕對路徑，版本不低於 [`MIN_GIT_VERSION`]。
@@ -258,7 +291,8 @@ impl Git {
             let _ = w.join();
         }
         let out = GitOutput {
-            code: raw.status.code().unwrap_or(-1),
+            // Unix 上被訊號終止時沒有 exit code；以 NO_EXIT_CODE 標記，與真實的 -1 區分
+            code: raw.status.code().unwrap_or(NO_EXIT_CODE),
             stdout: raw.stdout,
             stderr: String::from_utf8_lossy(&raw.stderr).into_owned(),
         };

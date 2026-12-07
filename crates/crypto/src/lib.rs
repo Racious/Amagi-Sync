@@ -3,17 +3,22 @@
 mod keys;
 mod manifest;
 mod stream;
+mod trust;
 
 use thiserror::Error;
 
 pub use keys::{validate_device_id, DevicePublic, DeviceSecret};
 pub use manifest::{
-    check_follows, check_successor, open, seal, ManifestPayload, ObjectEntry, ObjectKind,
-    VerifiedManifest, MAX_MANIFEST_BYTES, SCHEMA_VERSION,
+    check_follows, check_refs_follow, check_successor, open, seal, ManifestPayload, ObjectEntry,
+    ObjectKind, VerifiedManifest, MAX_MANIFEST_BYTES, SCHEMA_VERSION,
 };
 pub use stream::{
-    decrypt_bytes, decrypt_stream, encrypt_bytes, encrypt_stream, sha256_hex, CipherStats,
-    StreamDigest,
+    decrypt_bytes, decrypt_bytes_checked, decrypt_stream, encrypt_bytes, encrypt_stream,
+    sha256_hex, CipherStats, StreamDigest,
+};
+pub use trust::{
+    open_trust_bundle, seal_trust_bundle, ProjectAnchor, TrustBundlePayload, VerifiedTrustBundle,
+    MAX_TRUST_BUNDLE_BYTES, TRUST_BUNDLE_VERSION,
 };
 
 /// 對外重新匯出，讓上層不必直接相依 age／ed25519-dalek 的版本。
@@ -42,4 +47,9 @@ pub enum CryptoError {
     BadSignature,
     #[error("manifest 鏈接斷裂：{0}")]
     BrokenChain(String),
+    /// 密文的收件者不含本機金鑰（age 的 NoMatchingKeys）；只由 [`decrypt_bytes_checked`] 產生
+    #[error("此資料未加密給本機金鑰")]
+    NotARecipient,
+    #[error("信任清單檔格式錯誤：{0}")]
+    BadTrustBundle(String),
 }

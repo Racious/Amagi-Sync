@@ -290,19 +290,19 @@ cargo test --workspace
 | G04 | PASS | sync `g04_*` | 五種狀態；分歧與無共同歷史不覆蓋 |
 | G05 | PASS | sync `g05_*`、coverage `g05_staged_*`、cli | untracked／unstaged／staged 三種：Push 需 `--allow-dirty` 且只發布已提交 commit；拒絕、發布、Pull 拒絕前後皆比對 index（`ls-files --stage` 的 mode／blob／stage）與工作檔位元組 |
 | G06 | PASS | coverage `g06_*` | 刪檔、rename、binary、中文／日文／emoji／空格、`$()`、反引號、`;&`、`--upload-pack=`、`-n` 等檔名；tree 與位元組一致、無注入副作用 |
-| G07 | 部分 | coverage `g07_*`、sync `pull_not_on_branch_*` | 只同步一個選定分支（可為非預設分支），tag 不外流、Pull 不切分支；多分支登記明確拒絕。**多分支與「選定 tag」M1 未支援**（M2） |
+| G07 | PASS（M2 步驟 2，待交叉審查） | sync-core `multi.rs` 15 項、coverage `g07_*`、sync `pull_not_on_branch_*`、crypto `g07_*`、journal `g07_*`、app-service `g07_*`、cli `g07_*` | 多分支 allowlist 與選定 tag（D18）：只發布 allowlist 內的 ref（未選分支／tag 的 commit 與 tag 物件不外流）；逐 ref 獨立 Push／Pull；指標型 bundle 與 root 退回 checkpoint；tag 只在已發布歷史內可發布且不可移動；manifest 含 allowlist 外 ref、已發布 ref 消失、tag 改指向皆在 Fetch 拒絕且不動任何 ref；Pull 不切分支，非 checkout 分支以帶舊值 `update-ref` 快轉、被其他 worktree checkout 者拒絕（M2 r1 審查 R3：CAS 前一刻重查 checkout 狀態、CAS 後複查，見下方）。突變檢查 5 項皆被抓到 |
 | G08 | PASS | coverage `g08_*` | 合法簽章但 prerequisite 缺失 → `MissingPrerequisite`，工作區、隔離 ref、信任點不變 |
 | G09、G10 | PASS | sync `g09_g10_*`、coverage `g09_partial_*`、`g10_rebase_*` | LFS、submodule、shallow、unborn、partial clone（真實 `--filter` clone、僅設定、僅 `.promisor` pack、經 alternates 借用 partial 物件庫四種；借用完整 repo 的 shared clone 不誤擋）、merge／rebase-merge／rebase-apply 進行中；原狀態保留。**cherry-pick／revert／bisect 進行中只有程式路徑、未以測試觸發** |
 | G11 | PASS | coverage `g03_g11_*` | 兩階段比對：首次發布＋Status 前後、增量 Push／Pull／Fetch／Recover 前後，`.git/config` 位元組、origin／upstream 追蹤 ref、兩個遠端 refs 皆不變。只看 logical refs，不觀測遠端物件庫的孤兒物件 |
-| S01 | PASS | sync `s01_*`、crypto | 撤銷後新資料無法解開 |
+| S01 | PASS | sync `s01_*`、crypto；M2 步驟 4：sync-core `lifecycle.rs` `d20_revoked_device_*` | 撤銷後新資料無法解開。D20（待交叉審查）：撤銷後 status 顯示待輪替（`extra` 含被撤銷裝置），輪替後被撤銷裝置解不開新 manifest 與新物件（錯誤型別 `NotARecipient`），未輪替的專案持續顯示待輪替。**撤銷不會自動輪替**（D16），撤銷傳到其他裝置須人工匯出／匯入信任清單檔 |
 | S02 | PASS | sync `s02_*`、crypto | 密文、manifest、簽章者竄改 |
-| S03 | 部分 | sync `s02_*`（未受信任簽章者）、crypto（冒名）、keystore（配對須核對指紋）| 未另設獨立情境 |
-| S04 | 部分 | sync `s04_*` | 已配對裝置偵測回滾、分叉、斷鏈、鏡像重建後回滾；**新裝置首次信任為 TOFU**（D13 的可信 checkpoint 指紋未實作） |
+| S03 | 部分 | sync `s02_*`（未受信任簽章者）、crypto（冒名）、keystore（配對須核對指紋）；M2 步驟 4：crypto `d20_trust_bundle_*`、keystore `d20_import_*`、app-service `tests/lifecycle.rs` `d20_trust_import_*`／`d20_import_*` | 未另設 manifest 層的獨立情境。D20（待交叉審查）：信任清單檔的簽章被改一個位元、內容被改、信封換簽署者、未知欄位、簽署者不在本機可信清單且未提供或提供錯誤指紋、簽署者已被本機撤銷、同一 device_id 公鑰與本機不同、本機不在清單或被列為撤銷 → 皆整份拒絕，且可信清單、設定檔、journal（錨點、信任點、專案登記）皆不變 |
+| S04 | 部分 | sync `s04_*`；M2 步驟 4：sync-core `lifecycle.rs` `d20_anchor_is_enforced_on_first_trust`、journal `d20_anchor_*`、app-service `d20_trust_import_*`／`d20_anchor_*`、cli `d20_status_rotation_*` | 已配對裝置偵測回滾、分叉、斷鏈、鏡像重建後回滾。D20（待交叉審查）：**匯入信任清單檔的新裝置**首次信任必須經過錨點——storage 回滾到錨點之前、錨點之後的 manifest 早於錨點、錨點同代換成另一份合法簽章的 manifest、錨點 digest 與實際不符、錨點版本未加密給本機（輪替前匯出）皆拒絕；錨點只許前進。仍列「部分」：**沒有匯入信任清單檔的新裝置維持 TOFU**（只標記 `trust_origin = false`，不阻擋）；已有信任點的裝置不再檢查較新的錨點 |
 | S05 | PASS | coverage `s05_*` | storage 全歷史每個 blob 皆為 age 密文；不含合成明文、檔名、專案路徑、device_id、私鑰前綴、bundle 標頭；commit 為通用身份。只比對已知標記，不等於完整秘密掃描 |
 | S06 | PASS | sync `s06_*`、keystore | 復原金鑰可還原、不能發布 |
 | S07 | 部分 | coverage `s07_*`、sync `t04_*` | `recover` 清除殘留暫存檔與兩處一次性 ref、不刪非本程式檔案；明文只在 `tmp_dir`。**未設 ACL、刪除不等於安全抹除、未測真實行程崩潰** |
 | S08 | 部分 | storage（allowlist、異常 tree 項目）、git-adapter（分支名稱驗證）、sync `apply_object` 標頭比對 | 未以引擎層構造 traversal 攻擊 |
-| S09 | NOT RUN | — | 需真實 GitHub（步驟 9） |
+| S09 | 部分（M2 步驟 5 縮減版，本機合成＋主導方單機真實 GitHub 實測；待交叉審查） | app-service `visibility.rs` 單元 `s09_*` 4 項、`tests/visibility.rs` `s09_*` 9 項、dto `s09_*`、cli `s09_*` 2 項 | 發布前（Push、批次 Push、輪替）檢查保管庫可見性，只有本機路徑與「GitHub 未登入查不到＋本機 Git 認證 `ls-remote` 成功」放行；公開、無法確認（逾時、限流、5xx、轉址、格式異常、ls-remote 失敗）、非 GitHub 主機一律擋下且不呼叫引擎、保管庫 head 與 journal 不變。自動化測試的 HTTP 探測全程以假探測替代；真實 GitHub 見下方「真實 GitHub 實測」 |
 | S10 | 部分 | coverage `s10_*` | 未登記專案、不在可信集合的裝置皆拒絕；企業控制面不在本工具範圍 |
 | T01 | PASS | sync `t01_*` | 決定性交錯 |
 | T02 | PASS | sync `t02_*` | |
@@ -310,9 +310,60 @@ cargo test --workspace
 | T04 | PASS | sync `t04_*`、`core_r3_*` | |
 | T05 | 部分 | coverage `t05_*`、storage（`with_limits` 縮尺測試） | 以縮小上限驗證「超限於發布前停止、遠端不變、暫存清除」；90 MiB 為設定值，**未以實際 90 MiB 資料實跑；磁碟不足未測** |
 | T06 | PASS | coverage `t06_*` | 物件被刪 → 需要該物件的裝置報錯、本機不變；補回後恢復 |
-| T07 | NOT RUN | — | 多專案批次屬 M2 |
-| T08 | 部分 | coverage `t08_*` | 離線時 status／fetch／pull 一律回報 storage 連線錯誤，不推進信任點、隔離 ref、storage head。**未提供「以快取顯示並標記 stale」的離線狀態**（UI 層，M2） |
+| T07 | PASS（M2 步驟 3，Service／CLI 層；待交叉審查） | app-service `tests/service.rs` `t07_*` 5 項、cli `t07_t08_*`、dto `t07_t08_*` | 批次 Push／Pull／Fetch（D19）：先出計畫（將執行／略過＋原因，不發布、不動分支、不留操作紀錄），再逐專案執行；整批只取一次鎖、鎖被持有時整批 Busy 且不動任何專案；一個可發布＋dirty＋分歧＋目錄不存在的四專案批次，逐專案為 succeeded／refused／refused／failed、`all_ok` 為假、遠端恰多一個發布、其餘已發布狀態不變；計畫後另一裝置搶先發布時以實際結果（refused）為準；多分支部分 ref 被略過為 partial。**未涵蓋**：桌面 UI 的批次畫面與進度顯示（M2 步驟 8）；「收件者改變需 checkpoint」在計畫中會被預告為「已是最新」（計畫不讀收件者集合，執行時仍會正確發布） |
+| T08 | PASS（M2 步驟 3，引擎／Service／CLI 層；待交叉審查） | coverage `t08_*`、sync-core `cache.rs` 4 項、app-service `t08_*` 2 項、storage `t08_*`、journal `t08_*` 2 項、cli `t07_t08_*` | 離線時 status／fetch／pull／push 一律回報連線錯誤，不推進信任點、隔離 ref、storage head、快取。D19：journal 存最後確認的已發布狀態（只在 Fetch／Push 成功後寫入）；`status_view` 只在連不上保管庫且有快取時回 stale（內容為離線前的確認值、確認時間不因離線查詢前進、本機變更即時反映），回滾／竄改／信任狀態缺失／已撤銷簽署者照常報錯；CLI `status` 離線印出「未確認（最後確認於 …）」、exit 3。**未涵蓋**：桌面 UI 的 stale 標記（M2 步驟 7）；從未發布（無 manifest）的專案離線時沒有快取、照舊報錯 |
 | U01–U06 | NOT RUN | — | 需 SourceTree、兩台 Windows、安裝程式 |
+
+### M2 步驟 4：裝置生命週期（D20；2026-11-30，待交叉審查）
+
+| 項目 | 結果 | 依據 | 範圍說明 |
+|---|---|---|---|
+| 待輪替狀態 | PASS（引擎／Service／CLI） | sync-core `lifecycle.rs` `d20_added_device_*`、`d20_revoked_device_*`；cli `d20_status_rotation_*` | 新增裝置 → `missing`；撤銷 → `extra`；輪替後消失；CLI `status` JSON 多 `rotation`（不需輪替為 null）、待輪替時文字多一行 |
+| 輪替（`rotate`） | PASS（Service／CLI） | app-service `d20_rotate_*`、`d20_service_new_device_*`；cli `d20_status_rotation_*` | 可輪替＝succeeded（完整 checkpoint）、本機落後＝refused（checkpoint 被擋）、不需輪替＝unchanged，`all_ok` 為假；`--plan` 不發布 |
+| 信任清單檔 | PASS（crypto／keystore／Service／CLI） | crypto `d20_trust_bundle_*`、keystore `d20_import_*`、app-service `d20_trust_import_*`、`d20_existing_device_*`、`d20_import_keeps_*`、`d20_anchor_only_*`；cli `d20_status_rotation_*` | 見 S03；既有裝置不需指紋匯入後收件者集合與簽署裝置相同、下一次 Push 為增量；本機已撤銷者不恢復；檔案不含本機私鑰與復原金鑰祕密（測試斷言） |
+| 新裝置信任錨點 | 部分 | 見 S04 | 見 S04（無錨點者仍為 TOFU） |
+| 已撤銷簽署者 | PASS（引擎／Service／CLI） | sync-core `d20_inspect_revoked_*`、`d20_accept_revoked_*`；journal `d20_first_trust_*`；cli `d20_revoked_inspect_and_accept` | `inspect` 前後專案 ref、信任點、快取、操作紀錄、storage head 記錄、接受紀錄完全相同；`accept` 只到指定 digest（其後由已撤銷裝置簽署者仍被拒）、非完整或不在鏈上的 digest 拒絕且不留紀錄、留 `accept_revoked` 操作紀錄 |
+| 「尚未加密給本機」 | PASS | sync-core `d20_added_device_*`（`NotARecipient`）、app-service `d20_service_new_device_*`（`ServiceError::NotRecipient`）、cli `d20_status_rotation_*`（`not_recipient: true`） | 以錯誤型別判定，不比對字串 |
+| journal schema v4 | PASS | journal `d20_v3_database_upgrades_*`、`d20_anchor_*`、`d20_first_trust_*` | v3 → v4 保留信任點、快取、操作紀錄（含重建 `operations` 表）；錨點與接受紀錄的讀寫與防呆 |
+
+- **D12 第二點**（manifest 只列最近一份 checkpoint 及其後的增量）：讀碼確認**已實作**——`crates/sync-core/src/lib.rs` 計畫發布時 `checkpoint` 為真則物件清單自空清單起算、否則沿用前一代物件清單（`let (generation, previous, mut objects) = match prev` 一段）；`crates/crypto/src/manifest.rs` `validate` 要求第一個物件為 Full、Full 只能出現在第一個。既有測試 `core_r1_revoked_latest_signer_already_accepted_can_rotate` 斷言輪替後 `objects.len() == 1`。
+- **未涵蓋**：桌面 UI；真實 GitHub 與兩台 Windows；信任清單檔的傳遞方式（由使用者自行搬移檔案）；匯入寫入途中失敗（三種儲存非原子）只以「config 寫入失敗」一個邊界做故障注入（見下方 r1 審查修正 R2），錨點寫入與可信清單寫入失敗未注入；「捨棄已撤銷裝置的版本」不提供（D20 已知限制）。
+- 信任清單檔的套用規則已由「整份取代」改為「新增合併＋撤銷聯集」，見下方 r1 審查修正 R4。
+
+### M2 步驟 5（縮減版）：保管庫 Private 驗證（S09；2026-12-01，待交叉審查）
+
+依老爺 2026-12-01 裁決只做安全底線；容量估算、storage 完整性檢查、快取／TTL 延後。
+
+| 項目 | 結果 | 依據 | 範圍說明 |
+|---|---|---|---|
+| URL 判讀 | PASS（單元） | app-service `visibility.rs` `s09_url_table`、`s09_windows_drive_paths_*` | GitHub 三種形式（https、`git@github.com:`、`ssh://git@github.com/`），`.git` 可有可無，scheme／主機不分大小寫；多餘路徑、結尾斜線、owner／repo 不合字元規則、帶帳密、非 `git` 使用者、相似網域（`github.com.evil.example`、`www.github.com`、埠號、`http://`）、其他主機皆為「非 GitHub」；本機路徑只認 Windows 磁碟機絕對路徑（僅 Windows）、POSIX 絕對路徑、`file:///`，相對路徑、UNC、`file://host`、`transport::` 皆不算 |
+| API 回應判讀 | PASS（單元） | `visibility.rs` `s09_api_response_interpretation` | 200 且 `private == false` → Public；404 → 再查 ls-remote；200 但 `private` 為真／缺欄位／非 JSON、3xx、403、429、5xx、其他 → 無法確認 |
+| 判定與放行 | PASS（Service，本機合成） | `tests/visibility.rs` `s09_local_path_*`、`s09_not_found_and_ls_remote_ok_*`、`s09_not_found_and_ls_remote_fails_*`、`s09_indeterminate_probe_blocks`、`s09_non_github_remote_*` | 本機路徑 → Local 且不探測；404＋ls-remote 成功 → Private、可發布；404＋ls-remote 失敗 → 擋；逾時／限流／5xx → 擋；非 GitHub → 擋且不探測 |
+| 被擋時不改狀態 | PASS（Service） | `s09_public_blocks_every_publish_path`、`s09_rotate_is_blocked_before_publishing` | `push`、`push_report`、`batch_run(push)`、`rotate` 皆回 `StorageNotPrivate`；保管庫 head、journal（保管庫列、專案、信任點、操作紀錄筆數）不變；批次未開始任何專案；輪替對照組（Private 時同一輪替確實發布） |
+| 範圍 | PASS（Service） | `s09_batch_push_checks_once_*`、`s09_fetch_pull_status_and_plan_are_not_checked` | 批次 Push 三專案只探測一次；Fetch、Pull、status、status_view、restore、批次計畫、批次 Fetch／Pull 不探測、照常運作 |
+| CLI | PASS | cli `s09_storage_check_reports_local_vault`、`s09_push_is_blocked_*` | `storage check`（文字與 JSON：`visibility.kind`、`publish_allowed`；不允許發布時 exit 1）；Push、`batch push`、`device rotate` 被擋 exit 1，JSON `storage_not_private: true`，文字含原因與處理方式 |
+
+- 測試方法：HTTP 探測以注入的假探測取代；「GitHub URL、資料在本機」以保管庫鏡像的 repo 設定 `url.<本機 bare repo>.insteadOf <GitHub URL>` 讓 Git 自身改寫 URL，產品邏輯沒有任何測試分支。
+- **真實 GitHub 實測（主導方記錄，2026-12-01）**：主導方已以合成專案對真實 GitHub Private repo 實測——單機兩組資料目錄模擬兩台裝置，Push／restore／Pull 三代往返成功；保管庫只含 `.age` 檔。此為主導方執行並記錄，審查方未獨立重演。
+- **未涵蓋**：真正的第二台電腦、proxy、release build；真實 GitHub API 的限流與轉址情境；桌面 UI 的顯示；`Service::with_engine` 為公開 API，呼叫端可在閉包內直接呼叫引擎的 push 而繞過檢查（現有 CLI 不經此路徑）；檢查與發布之間 repository 被改為公開（TOCTOU）無法防範；每次發布前皆連 GitHub API 一次（未做快取），未登入每小時 60 次的限流可能使大量連續發布被擋。
+- **間歇失敗（未查明根因）**：本步驟共跑 5 次全套，其中 2 次各有 1 項失敗、重跑即通過——(1) 既有 `service.rs` `t07_batch_pull_one_refused_*` 的前置 `restore` 回錯（保管庫為本機路徑，可見性檢查只讀設定，未留下錯誤訊息）；(2) `s09_public_blocks_every_publish_path` 的前置 Push（Private 放行之後、引擎發布階段）回「發布結果未知：待發布 commit 與準備時不符或已不在鏡像中」（`publish_prepared` 的 `rev-list --parents` 失敗）。兩者皆在引擎／storage 路徑、不在可見性檢查內；疑為並行負載下的 Windows 檔案存取暫時失敗，待查。
+
+### M2 A 段交叉審查 r1 修正（2026-12-01，老爺裁決「依建議修正」，R3 採方案甲）
+
+審查報告與裁決：`.amagi/reports/2026-12-01-m2-engine-r1-{review,resolution}.md`。審查方的反例已改寫為本 repo 的回歸測試（前綴 `m2r1_`），修正前皆確認失敗且原因與報告相符。
+
+| 項目 | 修正 | 回歸測試 | 修正前失敗情形 |
+|---|---|---|---|
+| R1（高）錨點未納入「從未發布」判斷 | `sync-core` `ensure_never_trusted` 加查 `journal.anchor`：有錨點即回 `AnchorRejected`。Fetch 的兩個 early return（storage 分支不存在、manifest 不存在）皆在任何 prepare／publish 之前拒絕 | sync-core `lifecycle.rs` `m2r1_anchor_with_missing_manifest_rejects_before_publish`、`m2r1_anchor_with_missing_storage_branch_rejects_before_publish`（Fetch、Push 皆為 `AnchorRejected`；遠端 storage head、信任點、已發布快取、專案 refs 不變） | Fetch 回 `Ok(Fetched { generation: None, .. })`（兩情境皆同） |
+| R2（中）匯入中途失敗無法重試 | `app-service` `storage_add_locked` 冪等：config 尚未設定保管庫時，若 journal 已有同 URL 的 storage 列即沿用其 id 再寫 config（新增 `Journal::storage_by_url`）；config 已設定者（不論 URL）照舊拒絕。未做跨儲存交易 | app-service `tests/lifecycle.rs` `m2r1_trust_import_retry_after_config_write_failure_completes`（`config.json.tmp` 同名目錄注入寫入失敗 → 移除後同一份清單重試成功；保管庫、可信清單、錨點齊全，可經錨點還原；已設定後再 `storage add` 仍拒絕） | 重試回 `UNIQUE constraint failed: storages.url` |
+| R3（中）Pull 期間切分支 | `sync-core` `pull_other_branch`：CAS（帶舊值 `update-ref`）前一刻以 `checked_out_now` 重新讀取本工作區 HEAD 與所有 worktree，已被 checkout 即回 `CheckedOutElsewhere`、不更新 ref（建立新分支的路徑亦同）；CAS 後再查一次，此時才發現被切入者回新結果 `RefPullResult::AdvancedWorktreeStale { from, to }`——彙總為 `PartiallyRefused`、操作紀錄 failed、批次為 `partial`，CLI 提示「確認無未提交變更後在該工作區執行 git reset --hard 或重新 checkout」。另增測試用 `Engine::set_after_ref_update` | sync-core `multi.rs` `m2r1_checkout_switched_before_cas_is_refused_and_worktree_stays_clean`（審查方反例：hook 在 CAS 前 `git checkout dev`）、`m2r1_checkout_detected_after_cas_reports_worktree_stale_not_success`（after hook 模擬殘餘時間差） | 兩項皆回 `FastForwarded`；前者另使工作區出現 staged 反向差異 |
+| R4（中）舊信任清單移除較新成員 | `keystore` `plan_trust_import` 由整份取代改為「新增合併＋撤銷聯集」：revoked ＝ 本機 ∪ 清單；devices／recovery ＝（本機 ∪ 清單）扣除 revoked。清單缺席不等於移除；清單把本機仍信任的裝置列為撤銷時移入 revoked。既有保護全保留。`TrustImported`／DTO 新增 `added`、`newly_revoked`，CLI 訊息同步 | app-service `m2r1_old_trust_bundle_cannot_drop_newer_members`（較新裝置、復原金鑰、只有本機知道的裝置皆保留）、`m2r1_bundle_revocation_is_monotonic_and_old_bundle_cannot_revive`（保護性測試，修正前亦通過） | 重放舊清單後較新裝置 C 消失（`role_of(C) == None`） |
+| 診斷訊息 | `storage-git` `StalePrepared` 改為帶 `detail`：`rev-list` 非零退出時保留經遮罩的 exit code 與 stderr（分類與上層行為不變）；parent 不符時記錄比對內容。`git-adapter`：沒有 exit code（Unix 訊號終止）改以 `NO_EXIT_CODE` 標記、不再與真實 -1 混用；`GitError::Failed` 訊息以 `describe_exit` 呈現負值結束碼的十六進位（Windows 上 -1 註明「行程實際回傳、非無法取得」，0xC0000000 以上註明 NTSTATUS 異常終止），stderr 空白時明示。無法啟動仍為 `GitError::Spawn`。未加重試 | storage `prepare_has_no_remote_side_effect_*`（斷言帶 `rev-list`、`exit 128` 的診斷）、git-adapter `run.rs` `m2r1_failed_message_distinguishes_exit_kinds_and_empty_stderr` | — |
+
+- **已知限制（R3 殘餘時間差）**：CAS 前的重查與 CAS 之間仍有極短時間差，Amagi 的互斥鎖管不到原生 Git／SourceTree。CAS 後才發現被切入時不回報成功，改回 `AdvancedWorktreeStale` 由使用者處理；無法完全消除。
+- **已知限制（R4）**：要移除裝置必須明確撤銷，不能靠清單缺席。復原金鑰被撤銷時是自清單移除（不進 revoked，沿用既有設計），因此仍列有該復原金鑰的清單匯入後會再加入它——此行為在整份取代時已存在，本次未改。
+- **已知限制（R2）**：只對 config 寫入失敗這個邊界做故障注入；錨點寫入與可信清單寫入的失敗未注入。
+- 驗證與突變檢查：〔待填〕
 
 ### 步驟 8 觀察
 

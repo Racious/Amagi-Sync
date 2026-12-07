@@ -499,3 +499,188 @@ fn successor_chain_checks() {
     // 倒序
     assert!(check_successor(&v2, &v1).is_err());
 }
+
+// ───────────── G07：tag 命名空間、鏈內與跨代不可變 ─────────────
+
+const TAG: &str = "refs/tags/v1.0";
+
+#[test]
+fn g07_tag_refs_namespaces_and_immutability() {
+    let a = DeviceSecret::generate();
+    let me = a.device_id().to_string();
+    let base = payload(&a, &uuid());
+
+    // 接受 refs/tags/*（同時有分支）
+    let mut with_tag = base.clone();
+    with_tag.objects[0].refs.insert(TAG.into(), sha(1));
+    with_tag.target_refs.insert(TAG.into(), sha(1));
+    assert!(with_tag.validate().is_ok());
+    // seal／open 往返亦可
+    let (env, _) = seal(&with_tag, &me, a.signing_key()).unwrap();
+    assert!(open(&env, &signers(&[&a])).is_ok());
+
+    // 其他命名空間或不安全名稱一律拒絕
+    for r in [
+        "refs/notes/commits",
+        "refs/remotes/origin/main",
+        "refs/amagi/tags/v1",
+        "refs/heads2/x",
+        "refs/tags/",
+        "refs/tags/../x",
+        "refs/tags/HEAD",
+        "refs/tags/refs/heads/x",
+        "refs/tags/a b",
+        "refs/tags/-x",
+        "refs/tags/x.lock",
+        "tags/v1",
+    ] {
+        let mut p = base.clone();
+        p.objects[0].refs.insert(r.into(), sha(1));
+        p.target_refs.insert(r.into(), sha(1));
+        assert!(p.validate().is_err(), "應拒絕 {r}");
+    }
+
+    // 只有 tag、沒有任何分支：拒絕
+    let mut tag_only = base.clone();
+    tag_only.objects[0].refs = BTreeMap::from([(TAG.into(), sha(1))]);
+    tag_only.target_refs = tag_only.objects[0].refs.clone();
+    assert!(tag_only.validate().is_err(), "manifest 至少要有一個分支");
+
+    // 同一物件鏈：分支前進可，tag 改值拒絕，tag 同值重複宣告可
+    let mut chain = with_tag.clone();
+    chain.generation = 2;
+    chain.previous_manifest_digest = Some(digest(9));
+    chain.objects.push(entry(
+        ObjectKind::Incremental,
+        2,
+        vec![sha(1)],
+        &sha(2),
+        &me,
+    ));
+    chain.target_refs.insert(MAIN.into(), sha(2));
+    assert!(chain.validate().is_ok());
+    let mut moved = chain.clone();
+    moved.objects[1].refs.insert(TAG.into(), sha(2));
+    moved.target_refs.insert(TAG.into(), sha(2));
+    assert!(moved.validate().is_err(), "鏈內 tag 改值應拒絕");
+    let mut same = chain.clone();
+    same.objects[1].refs.insert(TAG.into(), sha(1));
+    assert!(same.validate().is_ok(), "鏈內 tag 同值重複宣告應接受");
+
+    // 跨代（含 checkpoint 重置物件鏈）：已發布 ref 不得消失、tag 不得改指向
+    assert!(check_refs_follow(&with_tag, &chain).is_ok());
+    let mut new_ref = chain.clone();
+    new_ref.target_refs.insert("refs/heads/dev".into(), sha(5));
+    assert!(check_refs_follow(&with_tag, &new_ref).is_ok());
+    let mut dropped_tag = chain.clone();
+    dropped_tag.target_refs.remove(TAG);
+    assert!(check_refs_follow(&with_tag, &dropped_tag).is_err());
+    let mut dropped_branch = new_ref.clone();
+    dropped_branch.target_refs.remove("refs/heads/dev");
+    assert!(check_refs_follow(&new_ref, &dropped_branch).is_err());
+    let mut tag_moved = chain.clone();
+    tag_moved.target_refs.insert(TAG.into(), sha(3));
+    assert!(matches!(
+        check_refs_follow(&with_tag, &tag_moved),
+        Err(CryptoError::BrokenChain(_))
+    ));
+}
+
+// ───────────── D20：信任清單檔 ─────────────
+
+fn bundle_payload(signer: &DeviceSecret, others: &[&DeviceSecret]) -> TrustBundlePayload {
+    let mut devices = vec![signer.public()];
+    devices.extend(others.iter().map(|d| d.public()));
+    TrustBundlePayload {
+        format_version: TRUST_BUNDLE_VERSION,
+        signer: signer.public(),
+        created_at: 1,
+        devices,
+        recovery: vec![],
+        revoked: vec![],
+        storage_url: Some("https://example.invalid/vault.git".into()),
+        projects: vec![ProjectAnchor {
+            project_id: uuid(),
+            branches: vec!["main".into()],
+            tags: vec!["v1".into()],
+            generation: 3,
+            manifest_digest: digest(3),
+            storage_head: sha(3),
+        }],
+    }
+}
+
+#[test]
+fn d20_trust_bundle_roundtrip_and_contains_no_secret() {
+    let a = DeviceSecret::generate();
+    let b = DeviceSecret::generate();
+    let p = bundle_payload(&a, &[&b]);
+    let bytes = seal_trust_bundle(&p, &a).unwrap();
+    let v = open_trust_bundle(&bytes).unwrap();
+    assert_eq!(v.payload(), &p);
+    assert_eq!(v.digest().len(), 64);
+    // 不含任何祕密（裝置祕密金鑰的各行、age 祕密、Ed25519 祕密的十六進位）
+    let text = String::from_utf8_lossy(&bytes);
+    for d in [&a, &b] {
+        let secret = d.to_secret_string();
+        assert!(!text.contains("AGE-SECRET-KEY") && !text.contains("AMAGI-DEVICE-SECRET"));
+        // device_id 那一行是公開資訊，其餘（age 祕密、Ed25519 祕密）不得出現
+        for line in secret
+            .lines()
+            .filter(|l| l.len() > 16 && *l != d.device_id())
+        {
+            assert!(!text.contains(line), "信任清單檔含祕密金鑰內容");
+        }
+        assert!(!text.contains(&hex::encode(d.signing_key().to_bytes())));
+    }
+}
+
+#[test]
+fn d20_trust_bundle_tamper_and_format_are_refused() {
+    let a = DeviceSecret::generate();
+    let b = DeviceSecret::generate();
+    let bytes = seal_trust_bundle(&bundle_payload(&a, &[&b]), &a).unwrap();
+    // 簽章改一個位元
+    let mut env: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let sig = env["signature"].as_str().unwrap().to_string();
+    let flipped = format!("{}{}", if &sig[..1] == "0" { "1" } else { "0" }, &sig[1..]);
+    env["signature"] = flipped.into();
+    assert!(matches!(
+        open_trust_bundle(&serde_json::to_vec(&env).unwrap()),
+        Err(CryptoError::BadSignature)
+    ));
+    // 內容被改（多加一台裝置）
+    let mut env: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(env["payload_json"].as_str().unwrap()).unwrap();
+    payload["devices"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(DeviceSecret::generate().public()).unwrap());
+    env["payload_json"] = payload.to_string().into();
+    assert!(matches!(
+        open_trust_bundle(&serde_json::to_vec(&env).unwrap()),
+        Err(CryptoError::BadSignature)
+    ));
+    // 信封換成另一把金鑰（簽署者與 payload 不符）
+    let c = DeviceSecret::generate();
+    let mut env: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    env["signer"] = serde_json::to_value(c.public()).unwrap();
+    assert!(open_trust_bundle(&serde_json::to_vec(&env).unwrap()).is_err());
+    // 未知欄位、簽署者不在 devices、重複裝置、格式版本 → 拒絕
+    let mut env: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    env["extra"] = 1.into();
+    assert!(open_trust_bundle(&serde_json::to_vec(&env).unwrap()).is_err());
+    let mut p = bundle_payload(&a, &[&b]);
+    p.devices.retain(|d| d.device_id != a.device_id());
+    assert!(seal_trust_bundle(&p, &a).is_err());
+    let mut p = bundle_payload(&a, &[&b]);
+    p.revoked.push(b.public());
+    assert!(seal_trust_bundle(&p, &a).is_err());
+    let mut p = bundle_payload(&a, &[]);
+    p.format_version = 2;
+    assert!(seal_trust_bundle(&p, &a).is_err());
+    // payload.signer 與簽署金鑰不符
+    let p = bundle_payload(&a, &[]);
+    assert!(seal_trust_bundle(&p, &b).is_err());
+}

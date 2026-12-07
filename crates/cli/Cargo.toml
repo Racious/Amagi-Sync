@@ -11,19 +11,16 @@ name = "amagi-sync"
 path = "src/main.rs"
 
 [dependencies]
-amagi-git-adapter = { path = "../git-adapter" }
-amagi-crypto = { path = "../crypto" }
-amagi-storage-git = { path = "../storage-git" }
-amagi-journal = { path = "../journal" }
+amagi-app-service = { path = "../app-service" }
 amagi-sync-core = { path = "../sync-core" }
-amagi-keystore = { path = "../keystore" }
 clap = { version = "4.6", features = ["derive", "env"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# 測試以 Git 建立合成 repo，並直接持有 SyncLock 驗證互斥
+amagi-git-adapter = { path = "../git-adapter" }
+amagi-journal = { path = "../journal" }
 
 [lints]
 workspace = true

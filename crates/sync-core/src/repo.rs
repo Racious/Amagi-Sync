@@ -1,7 +1,8 @@
 //! 專案 repo（使用者的 Git 工作區）上的操作。
 //!
-//! - 只寫入 `refs/remotes/amagi/<branch>`、`refs/amagi/safety/<branch>`、一次性 `refs/amagi/incoming/*`；
-//!   Pull 時在條件成立下 `merge --ff-only`。不讀寫 origin／upstream／config。
+//! - 只寫入 `refs/remotes/amagi/<branch>`、`refs/amagi/tags/<tag>`、`refs/amagi/safety/<branch>`、
+//!   一次性 `refs/amagi/incoming/*`；Pull 時在條件成立下更新 allowlist 內的本機分支與 tag
+//!   （checkout 中的分支 `merge --ff-only`，其餘以帶舊值的 `update-ref`；D18）。不讀寫 origin／upstream／config。
 //! - 每次呼叫加 `core.fsmonitor=false`、停用自動 gc／maintenance；預設以空 hooks 目錄停用使用者 hook（A1）。
 
 use std::io::{BufRead, BufReader, Read};
@@ -27,10 +28,12 @@ pub struct Preflight {
     pub unsupported: Vec<String>,
     /// 有未提交（staged／unstaged／untracked）變更（G05）
     pub dirty: bool,
-    /// 目前 checkout 的是選定分支
+    /// 目前 checkout 的是主要分支（HEAD 在 allowlist 內的分支上時即為該分支）
     pub on_branch: bool,
-    /// 選定分支的 commit；尚未誕生為 None
+    /// 主要分支的 commit；尚未誕生為 None
     pub local: Option<String>,
+    /// 目前 checkout 的完整 ref 名稱（`refs/heads/...`）；detached 為 None
+    pub head: Option<String>,
 }
 
 /// bundle 標頭（只讀到第一個空行，不讀 pack）。
@@ -108,6 +111,85 @@ impl ProjectRepo {
             )));
         }
         Ok(Some(sha))
+    }
+
+    /// ref 的原始值（不剝殼；annotated tag 回傳 tag 物件 SHA）。不存在回傳 None。
+    pub fn ref_raw(&self, name: &str) -> Res<Option<String>> {
+        let o = self.run(&["rev-parse", "--verify", "-q", name])?;
+        if !o.success() {
+            return Ok(None);
+        }
+        let sha = o.text();
+        if !is_full_sha1(&sha) {
+            return Err(SyncError::Unexpected(format!(
+                "rev-parse 輸出異常：{sha:?}"
+            )));
+        }
+        Ok(Some(sha))
+    }
+
+    /// 目前 checkout 的完整 ref 名稱；detached 或無法判斷時為 None。
+    pub fn head_ref(&self) -> Res<Option<String>> {
+        let o = self.run(&["symbolic-ref", "-q", "HEAD"])?;
+        Ok(o.success().then(|| o.text()))
+    }
+
+    /// commit 的 parents（root commit 為空）。
+    pub fn parents(&self, commit: &str) -> Res<Vec<String>> {
+        let out = self.ok(&["rev-list", "--parents", "-n", "1", commit, "--"])?;
+        let mut it = out.split_whitespace();
+        if it.next() != Some(commit) {
+            return Err(SyncError::Unexpected(format!(
+                "rev-list --parents 輸出異常：{out:?}"
+            )));
+        }
+        let parents: Vec<String> = it.map(str::to_string).collect();
+        if parents.iter().any(|p| !is_full_sha1(p)) {
+            return Err(SyncError::Unexpected(format!(
+                "rev-list --parents 輸出異常：{out:?}"
+            )));
+        }
+        Ok(parents)
+    }
+
+    /// 兩個 commit 是否有共同祖先。
+    pub fn related(&self, a: &str, b: &str) -> Res<bool> {
+        let o = self.run(&["merge-base", a, b])?;
+        match o.code {
+            0 => Ok(true),
+            1 => Ok(false),
+            _ => Err(SyncError::Unexpected(format!(
+                "merge-base 失敗：{}",
+                o.stderr.trim()
+            ))),
+        }
+    }
+
+    /// 所有 worktree（含主 worktree 與本身）checkout 中的分支完整 ref 名稱。
+    /// 以 `worktree list --porcelain -z` 解析；指令失敗或輸出無法解析即報錯（fail closed）。
+    /// 目錄已不存在、待 prune 的 worktree 仍會列出，一律視為 checkout 中。
+    pub fn worktree_branches(&self) -> Res<std::collections::BTreeSet<String>> {
+        let o = self.run(&["worktree", "list", "--porcelain", "-z"])?;
+        if !o.success() {
+            return Err(SyncError::Unexpected(format!(
+                "無法列出 worktree：{}",
+                o.stderr.trim()
+            )));
+        }
+        let mut out = std::collections::BTreeSet::new();
+        for field in o.stdout.split(|b| *b == 0) {
+            let f = std::str::from_utf8(field)
+                .map_err(|_| SyncError::Unexpected("worktree 清單不是 UTF-8".into()))?;
+            if let Some(b) = f.strip_prefix("branch ") {
+                if !b.starts_with("refs/heads/") {
+                    return Err(SyncError::Unexpected(format!(
+                        "worktree 清單的分支格式異常：{b:?}"
+                    )));
+                }
+                out.insert(b.to_string());
+            }
+        }
+        Ok(out)
     }
 
     pub fn commit_exists(&self, sha: &str) -> Res<bool> {
@@ -267,8 +349,9 @@ impl ProjectRepo {
         Ok(dirs)
     }
 
-    /// 前置檢查（G05、G09、G10、object format）。
-    pub fn preflight(&self, branch: &str) -> Res<Preflight> {
+    /// 前置檢查（G05、G09、G10、object format）。`branch` 為主要分支（決定 `on_branch`／`local`）；
+    /// LFS／submodule 掃描 `scan` 列出的每個 ref 的 tip（allowlist 內的分支與 tag，D18）。
+    pub fn preflight(&self, branch: &str, scan: &[String]) -> Res<Preflight> {
         let mut pf = Preflight::default();
         let inside = self.run(&["rev-parse", "--is-inside-work-tree"])?;
         if !inside.success() || inside.text() != "true" {
@@ -309,7 +392,15 @@ impl ProjectRepo {
         }
         let bref = format!("refs/heads/{branch}");
         pf.local = self.rev_opt(&bref)?;
-        if let Some(tip) = &pf.local {
+        let mut tips: Vec<String> = vec![];
+        for r in scan {
+            if let Some(t) = self.rev_opt(r)? {
+                if !tips.contains(&t) {
+                    tips.push(t);
+                }
+            }
+        }
+        for tip in &tips {
             let tree = self.run(&["ls-tree", "-r", "-z", "--full-tree", tip])?;
             if !tree.success() {
                 return Err(SyncError::Unexpected("無法列出分支內容".into()));
@@ -319,14 +410,20 @@ impl ProjectRepo {
                 let Some((meta, path)) = rec.split_once('\t') else {
                     continue;
                 };
-                if meta.starts_with("160000 ") {
-                    pf.unsupported.push(format!("含 submodule：{path}"));
+                let msg = if meta.starts_with("160000 ") {
+                    format!("含 submodule：{path}")
                 } else if path == ".gitattributes" || path.ends_with("/.gitattributes") {
                     let spec = format!("{tip}:{path}");
                     let blob = self.run(&["cat-file", "blob", &spec])?;
-                    if String::from_utf8_lossy(&blob.stdout).contains("filter=lfs") {
-                        pf.unsupported.push(format!("使用 Git LFS：{path}"));
+                    if !String::from_utf8_lossy(&blob.stdout).contains("filter=lfs") {
+                        continue;
                     }
+                    format!("使用 Git LFS：{path}")
+                } else {
+                    continue;
+                };
+                if !pf.unsupported.contains(&msg) {
+                    pf.unsupported.push(msg);
                 }
             }
         }
@@ -341,8 +438,8 @@ impl ProjectRepo {
             return Err(SyncError::Unexpected("git status 失敗".into()));
         }
         pf.dirty = !status.stdout.is_empty();
-        let head = self.run(&["symbolic-ref", "-q", "HEAD"])?;
-        pf.on_branch = head.success() && head.text() == bref;
+        pf.head = self.head_ref()?;
+        pf.on_branch = pf.head.as_deref() == Some(bref.as_str());
         Ok(pf)
     }
 }

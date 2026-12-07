@@ -188,3 +188,447 @@
   - 教訓：只斷言「有錯」的測試擋不住錯誤類別漂移（T08）；fixture 若同時具備多層特徵，會掩蓋單層失效（G09 promisor），需拆出只具單一特徵的案例。
   - 未結案：步驟 9（真實 GitHub）、步驟 10（SourceTree）；T06 storage 損壞偵測待 M2 評估。工作線保留，不歸檔。
   - 未做：commit／push（待老爺確認）。
+
+## 工作線：M2 桌面 UI（2026-11-27 起，進行中：計畫已核可，A 段步驟 1–5 完成（步驟 5 為縮減版）、未 commit、待交叉審查；D18、D19 已核可；D20 待老爺確認）
+
+### 緣由與順序調整
+
+- 老爺 2026-11-27 同意：M1 步驟 9（真實 GitHub）、10（SourceTree）待老爺有空時穿插，先開始 M2。這偏離 AGENTS.md「先核心／CLI 再 UI」，核可後記入 `DECISIONS.md` D17。
+- 依據：`PROJECT_PLAN.md` §8、§9 M2；`docs/UI_DESIGN.md`（已核准原型）；`ACCEPTANCE.md` G07、T07、T08、U04–U06。
+
+### 現況盤點（2026-11-27）
+
+- 引擎一個專案只能一個分支（`Engine::new` 明確拒絕多分支）；manifest 的 `target_refs` 已是 map，多分支不需改 schema。
+- 設定、journal、keystore 與 Engine 的組裝寫在 `crates/cli/src/app.rs`；UI 若要共用核心與互斥鎖，需先抽出共用層。
+- D12／D13（新增、撤銷裝置時強制 checkpoint）已核可但**未實作**；保管庫 Private 驗證（S09）**未實作**。
+- 沒有「以快取顯示並標記 stale」的離線狀態（T08 部分）；沒有批次（T07）、容量估算、storage 完整性檢查（T06 觀察）。
+- 工具：Node 24.22.2、npm 11.19.1；Tauri CLI 未安裝。
+
+### 步驟清單
+
+A 段：引擎補強（純 Rust，不碰 UI，全部可用 cargo test 驗）
+1. 抽出 `app-service` crate：設定／journal／keystore／Engine 組裝、互斥鎖、型別化 DTO（serde）；CLI 改為薄殼。驗收：既有 116 項不退化、CLI 行為不變。
+2. 多分支 allowlist 與選定 tag（G07）：每分支獨立狀態與 Push／Pull，一次發布可含多分支；tag 僅明確選取。
+3. 批次與離線快取（T07、T08）：Push All／Pull All 先出計畫（執行／略過＋原因）再逐專案執行；journal 存最後確認狀態與時間，離線時顯示快取並標記 stale。
+4. 裝置生命週期（D12、D13、D16 後續）：新增／撤銷裝置強制完整 checkpoint、配對請求與核准、`RevokedSigner` 的明確復原指令。
+5. 保管庫 Private 驗證（S09）、容量估算（§7）、storage 完整性檢查（T06）。Private 驗證的實機部分與 M1 步驟 9 合併。
+
+B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
+6. 專案骨架：`app/`（前端）與 `app/src-tauri`（納入 workspace，只呼叫 `app-service`）；型別化 commands、最小 capabilities、CSP、不啟用 shell 外掛；vue-i18n；設計 token 取自原型；前端 typecheck／lint／test／build 流程。
+7. 主畫面：三欄版面、專案清單（篩選、搜尋、偏移計）、專案詳細（分支、提交差異）、單專案 Fetch／Pull／Push、進度事件、提示列。
+8. 日常流程：批次計畫與逐專案結果、同步紀錄（U04）、分歧引導、新增專案精靈（含不支援原因）。
+9. 安全與儲存頁：裝置與配對、保管庫連線與 Private、金鑰與復原、容量、設定（Git 路徑、SourceTree 自訂動作、診斷匯出）。
+10. 首次啟動精靈（建立保管庫／加入既有保管庫）與新機還原（U05）。
+11. 安裝程式：Tauri 打包；安裝、更新、解除安裝不破壞 repo、金鑰與資料（U06 本機部分）。
+
+### 交叉審查節點
+
+- 步驟 1–5 完成後（引擎補強）；步驟 6–8 完成後（骨架與日常流程）；步驟 9–11 完成後（M2 總審）。
+
+### 老爺核可（2026-11-27，全部依天城建議；記入 `DECISIONS.md` D17）
+
+- 本計畫整體與順序（A 段先、B 段後）。
+- Private 驗證做法（步驟 5）：未登入呼叫 GitHub API 查 repo，回 200 且為 public 即阻擋；回 404 時，再以老爺現有 Git 認證 `ls-remote` 成功，即判定「存在且非公開」。不需要額外的 GitHub token；任何一步無法確認就禁止上傳。
+- 安裝程式格式：NSIS（使用者層級安裝、免系統管理員）。
+- 套件下載：安裝 `tauri-cli`（cargo）與前端 npm 依賴。
+- `UI_DESIGN.md` §9 四項用語，維持原型現況。
+
+### 步驟結果
+
+- 步驟 1（抽出 `app-service`，2026-11-27）：
+  - 新增 `crates/app-service`（`amagi-app-service`）：
+    - `src/lib.rs`：`Service` 集中資料目錄、`config.json`、journal、keystore、`GitStorage` 與 `Engine` 的組裝與互斥鎖；所有寫入動作皆先取 `SyncLock`。錯誤型別 `ServiceError`：`Busy`／`Failed(String)`。
+    - `src/dto.rs`：供桌面程式用的可序列化型別（`StatusDto`、`FetchDto`、`PushResult`、`PullResult`、`RelationDto`、`OperationDto`、`DeviceEntry` 等），列舉以 `kind` 標記、snake_case；核心 crate 不加 serde。
+    - 含祕密的 `RecoveryKey` 刻意不實作 `Serialize`。
+  - `crates/cli`：`app.rs` 只剩參數解析、文字／JSON 呈現與 exit code，動作全部改呼叫 `Service`；`Cargo.toml` 依賴改為 app-service＋sync-core（測試另加 git-adapter、journal 為 dev-dependencies）。
+  - workspace `Cargo.toml` 加入 `crates/app-service`。
+  - 行為對照：舊新 `app.rs` 的使用者可見字串與 JSON 欄位逐一比對，差異僅變數名稱。唯一差別：`device add` 改為先讀檔再取鎖（舊版先取鎖），所以檔案不存在**且**同時有其他操作時，回報變成「讀檔錯誤」而非「忙碌」。不影響安全，接受。
+  - 驗證：`cargo fmt --all -- --check` 通過；`cargo clippy --workspace --all-targets -- -D warnings` 0 警告；`cargo test --workspace` **120 通過、0 失敗**（原 116 項全過，其中 CLI 端到端 4 項；另加 app-service 單元測試 4 項：相對路徑拒絕、未初始化訊息、鎖被持有時回 `Busy`、DTO 序列化格式）。
+  - 未做：本步驟不新增功能；桌面程式尚未使用 DTO（步驟 6 才接上）。
+
+### 步驟 2 實作計畫（2026-11-30 擬定；老爺指示由 Opus 5.5 子代理開發，天城驗收）
+
+#### 現況（2026-11-30 讀碼確認）
+
+- `sync-core/src/lib.rs`：`Engine` 持有單一 `branch`；`Engine::new` 遇多分支回 `Unsupported`；`open_manifest_at` 要求 `target_refs` 的鍵恰為該分支；`plan` 每次只打一個 ref 的 bundle；`apply_object` 只取一個 tip；Pull 不在選定分支上時回 `RefusedNotOnBranch`（只更新隔離 ref）。
+- `crypto/src/manifest.rs`：`target_refs`、`ObjectEntry.refs` 已是 map，但 `is_branch_ref` 只收 `refs/heads/*`，tag 會被結構驗證拒絕。
+- `journal`：`project_branches` 表已可存多筆；沒有 tag 表，沒有登記後增刪分支的 API；`user_version` 為 1。
+- `sync-core/src/repo.rs`：`Preflight` 的 `on_branch`、`local` 綁單一分支；LFS／submodule 只掃該分支 tip。
+- `app-service`、`cli`：`project_add`、`restore` 皆只收一個分支。
+
+#### 設計決定（記入 `DECISIONS.md` D18；天城擬定，待老爺確認）
+
+1. allowlist 為專案層級：分支（至少一個）＋ tag（可為空）。只有 allowlist 內的本機 ref 會被發布。
+2. manifest 的 ref 集合必須 ⊆ 本機 allowlist；出現 allowlist 以外的 ref 時 Fetch 以明確錯誤停止（列出缺哪些 ref），不寫任何 ref、不動工作區。使用者把該 ref 加入 allowlist 後即可繼續。
+3. 已發布的 ref 不得從後續 manifest 消失；已發布的 tag 不得改指向。兩者在 Fetch 一律拒絕。
+4. Push 逐 ref 獨立判定：可發布者（新 ref、ahead）一次發布成同一代；behind／diverged／unrelated／tag 衝突者略過並逐項回報，其已發布 tip 維持不變。
+5. tag 只在其指向的 commit 位於「本次發布後的已發布分支歷史」內時才可發布，否則該 tag 回報原因、不發布。tag 一經發布不可移動；本機同名 tag 不同值視為衝突，不發布也不覆寫。
+6. ref 的 tip 已在已發布歷史內時（例如新 tag、新分支指向舊 commit），`git bundle` 會略過該 ref；改以「排除該 commit 的 parents」另打一個小 bundle 攜帶。該 commit 為 root（無 parent）時，整次發布退回完整 checkpoint。
+7. 完整 checkpoint 必須帶齊所有已發布 ref，且 bundle 內 ref 名稱取自本機 ref；因此任何已發布 ref 在本機不是 equal／ahead（tag 為相同值）時，checkpoint 不可進行，回報被哪些 ref 擋住。
+8. Pull 逐 ref 獨立處理，不切換分支：
+   - 目前 checkout 的分支：維持 `merge --ff-only`（須乾淨）。
+   - 其他分支：behind 時先寫安全 ref，再以帶舊值的 `update-ref` 快轉；本機不存在時直接建立。該分支被其他 worktree checkout 時拒絕。
+   - tag：本機沒有就建立；同值略過；不同值回報衝突、不覆寫。
+   - 此項改變 M1 行為（原本不在選定分支上一律 `RefusedNotOnBranch`）。
+9. 新機還原（`restore_new`）：以 manifest 的 ref 集合作為該機 allowlist 寫入 journal；checkout 的分支由呼叫端指定且必須在集合內。
+10. allowlist 名稱不得只有大小寫不同（Windows 檔案系統不分大小寫）。
+11. `SCHEMA_VERSION`（manifest）維持 1：尚無對外發布版本，不做相容層。journal `user_version` 升 2（新增 tag 表），v1 資料原樣保留。
+
+#### 子步驟（依序；每步完成後回報改動檔案與測試輸出）
+
+- 2a 測試先行：新增 `crates/sync-core/tests/multi.rs` 與 crypto／journal／cli 對應測試，先寫到「因功能未實作而失敗」。案例至少涵蓋：
+  1. 兩分支首次發布、新機還原：兩分支 SHA 一致；未列入 allowlist 的分支與 tag，其 commit／tag 物件不在對端、也不在 manifest。
+  2. 逐分支獨立：main behind、dev ahead → dev 發布、main 回報 behind，manifest 內 main 的 tip 不變。
+  3. 兩分支皆 ahead → 一次發布、同一代。
+  4. 新分支指向已發布 commit（指標型 bundle）；root commit 情形退回 checkpoint。
+  5. Pull 非 checkout 分支：快轉且寫安全 ref，HEAD、工作檔、index（`ls-files --stage`）不變。
+  6. Pull 建立本機不存在的分支與 tag，不切換分支。
+  7. Pull 部分受阻：checkout 分支 dirty 被拒，其餘 ref 照常更新；diverged 分支不動；被其他 worktree checkout 的分支拒絕。
+  8. 選定的 lightweight 與 annotated tag 發布後，對端 tag 物件 SHA 相同；未選 tag 不外流。
+  9. tag 指向已發布的舊 commit 可發布；指向未發布歷史的 tag 回報原因、不發布。
+  10. tag 不可變：本機移動已發布 tag → 回報衝突、不發布；偽造 manifest 移動 tag → Fetch 拒絕且無任何 ref 變動；對端有同名不同值 tag → 不覆寫。
+  11. manifest 含 allowlist 以外的 ref → 明確錯誤、無變動；加入 allowlist 後恢復正常。
+  12. 偽造 manifest 讓已發布 ref 消失 → 拒絕。
+  13. 收件者改變觸發 checkpoint：完整 bundle 含全部 ref；有分支 behind 時 checkpoint 被擋並指出 ref。
+  14. 競態：A 推 main、B 同時推 dev（`set_before_publish`）→ 重新計畫後兩者皆在，`target_refs` 不遺失任一方。
+  15. crypto：接受 `refs/tags/*`、拒絕其他命名空間（`refs/notes`、`refs/remotes` 等）、同一物件鏈內 tag 改值拒絕。
+  16. journal：v1→v2 升級保留資料；tag 表；大小寫重複拒絕；增刪 allowlist。
+  17. cli／app-service：多分支與 tag 登記；單分支專案的既有輸出欄位不變，另加逐 ref 明細。
+- 2b `crypto`：ref 命名規則擴充與鏈內 tag 不可變檢查。
+- 2c `journal`：schema v2、tag allowlist、增刪 API。
+- 2d `sync-core`：Engine 改為 ref 集合；Fetch／apply／Status／Push／Pull／restore 依上列決定改寫；`Preflight` 改為 repo 層級加逐 ref 狀態。
+- 2e `app-service`、`cli`：登記多分支與 tag、增刪 allowlist、逐 ref 結果的 DTO 與輸出。
+- 2f 驗證：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`；突變檢查（拿掉 allowlist 過濾、tag 不可變檢查、allowlist 外 ref 檢查、其他 worktree 檢查、帶舊值的 `update-ref`），每項須被測試抓到，還原後全綠。
+- 2g 文件：`TASKS.md` G07 列、`ARCHITECTURE.md` 相關段落、crate 檔頭註解。
+
+#### 邊界
+
+- 既有 120 項測試不得刪除；因決定 8 而必須改寫的（預期為 `pull_not_on_branch_only_updates_isolated_ref`、`g07_*` 的多分支登記被拒段落）逐項列出改了什麼、為什麼。其餘既有斷言只允許因型別調整而做機械式改寫，不得放寬。
+- 單分支專案的行為與 CLI 輸出不變（決定 8 影響者除外）。
+- 只用合成資料與本機 bare storage；不連網、不 commit、不 push、不改 git config、不動 `poc/` 與外層 `.review-*` 目錄。
+
+### 步驟結果（續）
+
+- 步驟 2（多分支 allowlist 與選定 tag，2026-11-30；Opus 5.5 子代理開發，天城驗收；D18 尚待老爺確認）：
+  - 改動：
+    - `crypto`：ref 只收 `refs/heads/*`、`refs/tags/*` 且至少一個分支；鏈內 tag 改值拒絕；新增 `check_refs_follow`（跨代 ref 不得消失、tag 不得改指向）。
+    - `journal`：`user_version` 升 2、新增 `project_tags` 表；`add_project_refs`、`add_branch`／`remove_branch`、`add_tag`／`remove_tag`、`set_allowlist`、`validate_allowlist`；名稱不得只差大小寫。
+    - `sync-core`：Engine 持有 ref 集合；Fetch 先驗 allowlist 與逐代 ref 規則，隔離 ref 全部檢查通過才寫入；Push 逐 ref 判定，含指標型 bundle 與退回 checkpoint；Pull 逐 ref、不切換分支；`restore_new_on(checkout)`；`Preflight` 掃 allowlist 全部 ref 並新增 `head`；新隔離命名空間 `refs/amagi/tags/<t>`。
+    - `app-service`／`cli`：`project_add_refs`、`allowlist_edit`、`push_report`、`pull_report`；CLI `project add --branch … --tag …`、`project allow`；JSON 加 `refs`，文字輸出只在多 ref 時逐項列出。
+    - 新增 `crates/sync-core/tests/multi.rs`（15 項）；crypto ＋1、journal ＋2、app-service ＋1、cli ＋2。
+    - 文件：`TASKS.md` G07 列改為「PASS（M2 步驟 2，待交叉審查）」；`ARCHITECTURE.md` 新增多分支與 tag 一節。
+  - 驗證（天城 2026-11-30 獨立重跑）：`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo test --workspace` **141 通過、0 失敗**（基準 120，新增 21）。`git log` 仍在 `365e83b`、無 stash，未 commit。
+  - 突變檢查（子代理回報，天城未重做）：拿掉 allowlist 過濾、tag 不可變四層（Push 端、`check_refs_follow`、Fetch 隔離 ref、Pull 覆寫）、allowlist 外 ref 檢查、其他 worktree 檢查、`update-ref` 不帶舊值——皆被測試抓到，已還原。天城搜尋原始碼無殘留暫改。
+  - 既有測試改寫三處（天城已逐行看過 diff）：
+    - `coverage.rs` `g07_only_selected_branch_no_tags_no_branch_switch`：多分支登記由「被拒」改為「可建立引擎」；不在分支上的 Pull 由 `RefusedNotOnBranch` 改為 `FastForwarded`，並加驗安全 ref 與 HEAD 不變。
+    - `sync.rs` `pull_not_on_branch_only_updates_isolated_ref`：同上；測試名稱已名不符實，未改名。
+    - `journal.rs` `schema_is_created_once_and_reopens`：版本 1 → 2。
+  - Git 2.45.1 實測（子代理）：
+    - lightweight tag、新分支的 tip 已被排除範圍涵蓋時，Git 靜默略過該 ref；只剩這類 ref 時報空 bundle。
+    - annotated tag 不會被略過，但標頭不列其 commit 的 prerequisite；因此 commit 已發布時一律走指標型 bundle。
+    - 分支被其他 worktree checkout 時 `update-ref` 仍會成功，須以 `git worktree list --porcelain -z` 自行偵測，解析失敗即拒絕。
+  - 偏離計畫（待老爺隨 D18 一併確認）：
+    - 退回 checkpoint 的條件放寬為「root commit 或與已發布歷史無共同祖先」。
+    - 退回 checkpoint 被決定 7 擋住、且非因收件者改變時：只略過該些 ref，其餘照常增量發布。
+    - 指標型 bundle 一個 commit 一包，同一代可有多個物件。
+    - 新機還原的 allowlist 取「已登記 ∪ manifest」，非單以 manifest 為準。
+    - `target_refs` 至少要有一個分支。
+    - `RefusedNotOnBranch` 變體保留但不再產生。
+  - 已知限制與未測：
+    - Pull 中途某 ref 的 `update-ref` 舊值不符時整體回錯，但先前的 ref 已更新（部分完成狀態）。
+    - LFS／submodule 掃描涵蓋 allowlist 全部 ref，任一有問題即擋整次 Push。
+    - allowlist 可移除已發布的 ref，移除後該機 Fetch 會停止（CLI 有提醒）；是否禁止待裁決。
+    - 已刪目錄但未 prune 的 worktree 一律視為仍被 checkout。
+    - 接收端不驗證 tag 是否在分支歷史內（只在發布端檢查）。
+    - 無專屬測試：tag 指向非 commit、orphan 分支退回 checkpoint、「checkpoint 被擋只略過部分 ref」、多 ref 的 `GaveUp`、還原時 checkout 分支不在 manifest、status 多 ref 文字格式。
+    - 真實 GitHub、SourceTree 未測。
+
+### 老爺裁決（2026-11-30）
+
+- 「採用，做步驟 3」：D18 十一項決定與子代理六處偏離照現況採用。
+- 未裁決、維持現況：已發布 ref 能否從 allowlist 移除（待決 #7）；Pull 中途失敗的回報方式（待決 #8）；步驟 2 六條無專屬測試的路徑是否補測。
+
+### 步驟 3 實作計畫（2026-11-30 擬定；沿用步驟 2 做法：Opus 5.5 子代理開發，天城驗收）
+
+#### 現況（2026-11-30 讀碼確認）
+
+- `Engine::status` 一律先 `fetch`；連不上保管庫時回 `SyncError::Storage`，沒有不連網的查詢。
+- journal 沒有「最後確認的已發布狀態與時間」；`trust_state` 只有 generation、digest、storage head。
+- `Service::with_engine` 每次呼叫各取一次鎖、只處理一個專案；沒有批次。
+- `coverage.rs` `t08_offline_never_reports_remote_state`：離線時 status／fetch／pull 須回 `SyncError::Storage`，且不動任何狀態。
+
+#### 設計決定（記入 `DECISIONS.md` D19；天城擬定，待老爺確認）
+
+1. journal schema v3：新增「最後確認的已發布狀態」（每專案一筆：generation、storage head、確認時間；另存 ref → SHA）。只在 `Engine::fetch` 完整成功、`record_trust` 之後寫入；Push 發布成功後亦更新（Push 成功即已確認遠端）。v2 資料原樣保留。
+2. 快取只供顯示。Push／Pull／Fetch／recover／restore 的任何判斷不得讀快取。
+3. `Engine::status_cached()`：不碰 storage（不 fetch、不讀鏡像）；本機狀態即時計算，已發布值取自 journal 快取；沒有快取回 `None`。快取中的 SHA 在本機物件庫找不到時，該 ref 的 relation 為 `None`，不得報錯也不得當成 equal。
+4. `Service::status_view(repo)`：先做連網 status；成功回 `Fresh { confirmed_at }`；失敗且屬「連不上保管庫」且有快取時回 `Stale { confirmed_at, reason }`；其餘錯誤照常回錯。既有 `Service::status` 與 `Engine::status` 行為不變。
+5. 「連不上保管庫」的判定必須精確：只涵蓋遠端 fetch／ls-remote 指令失敗這一類；`StorageRewound`、`TrustedStateMissing`、`ManifestMismatch`、`RevokedSigner`、`Crypto`、`BundleMismatch` 等一律不退回快取。若 `StorageError` 現有變體無法區分，就在 storage 層補上可區分的方式（不得以比對錯誤訊息字串判定）。
+6. 批次（`Service` 層）：
+   - `batch_plan(kind, repos, allow_dirty)`：逐專案取狀態（連網），產出「將執行／略過＋原因」；取狀態失敗的專案列為略過並附原因，不中止計畫。
+   - `batch_run(kind, repos, allow_dirty, on_event)`：只取一次鎖；逐專案依序執行實際的 `push_report`／`pull_report`／`fetch`；任一專案出錯或被拒，其餘照常執行；每個專案開始與結束各發一次事件（供桌面程式顯示進度）。
+   - 逐專案結果分類：`succeeded`／`partial`（有發布或更新，但部分 ref 被略過或被拒）／`unchanged`／`refused`／`failed`／`skipped`；彙總另給 `all_ok`（僅在沒有 partial、refused、failed 時為真）。
+   - 計畫只是預告；執行時不信任計畫，各動作自行重新檢查。
+7. CLI：`batch <push|pull|fetch> [--plan] [--allow-dirty] [--repo <path>]...`（未指定 `--repo` 即全部已登記專案）；exit code：有 failed 用現行錯誤碼，否則有 refused／partial 用 `EXIT_REFUSED`，否則 0。`status` 離線且有快取時印出快取狀態並標「未確認（最後確認於 …）」，JSON 加 `stale`、`confirmed_at`，exit code 與現行離線錯誤相同。
+8. DTO：`StatusViewDto`、`BatchPlanDto`、`BatchResultDto` 等，沿用 `kind` 標記與 snake_case。
+
+#### 子步驟
+
+- 3a 測試先行（先寫到因功能未實作而失敗）：
+  1. journal：v2→v3 升級保留資料；快取讀寫；未確認過為 `None`。
+  2. 引擎：Fetch 成功後快取＝manifest 的 ref 集合；Fetch 失敗（離線、偽造 manifest）不改快取；Push 成功後快取前進。
+  3. 引擎 `status_cached`：離線時回快取值，本機新增 commit 後 relation 即時反映（Ahead），且全程不碰 storage（遠端目錄已搬走仍成功）；無快取回 `None`；快取 SHA 的物件不存在時 relation 為 `None`。
+  4. T08：`status_view` 離線且有快取 → `Stale`，內容為離線前的已發布值，不是遠端之後的新版本；恢復連線後回 `Fresh` 並看到新版本；確認時間不因離線查詢而前進。
+  5. T08 負向：離線且從未確認 → 錯誤；storage 被回滾／manifest 被竄改／信任狀態缺失時 `status_view` 必須回錯，不得回 `Stale`。
+  6. T08 既有測試 `t08_offline_never_reports_remote_state` 原樣通過（Push／Pull／Fetch 離線仍失敗）。
+  7. T07：四個專案（一個可發布、一個 dirty、一個分歧、一個 repo 目錄已不存在）批次 Push → 逐專案結果正確、`all_ok` 為假、可發布者確實已發布、其餘專案的已發布狀態不變。
+  8. T07：批次 Pull，其中一個專案 dirty 被拒、其餘快轉；批次 Fetch 全數成功時 `all_ok` 為真。
+  9. T07：計畫與執行之間狀態改變（計畫後另一裝置搶先發布）→ 執行結果以實際為準。
+  10. T07：批次進行中鎖被持有 → 整批回 `Busy`、沒有任何專案被動到；批次只取一次鎖。
+  11. T07：多分支專案部分 ref 被略過 → 該專案為 `partial`、`all_ok` 為假。
+  12. CLI：`batch push --plan` 不改任何狀態；`batch push` 的 JSON 與 exit code；`status` 離線輸出含未確認標記且 exit code 不為 0。
+- 3b `journal`：schema v3 與快取 API。
+- 3c `storage-git`／`sync-core`：可區分的連線錯誤；Fetch／Push 寫快取；`status_cached`。
+- 3d `app-service`：`status_view`、`batch_plan`、`batch_run`、DTO；把 `with_engine` 拆出不取鎖的內部版本供批次共用。
+- 3e `cli`：`batch` 指令與 `status` 離線輸出。
+- 3f 驗證：fmt、clippy（`-D warnings`）、`cargo test --workspace`；突變檢查（Fetch 失敗仍寫快取、`status_view` 對所有錯誤都退回快取、`status_cached` 把缺物件當 equal、批次遇錯即中止、`all_ok` 恆為真、Push 讀快取判定），每項須被測試抓到，還原後全綠。
+- 3g 文件：`TASKS.md` T07、T08 列；`ARCHITECTURE.md`；crate 檔頭註解。
+
+#### 邊界
+
+- 既有 141 項測試不得刪除或放寬；預期只有 `journal.rs` 的 schema 版本斷言需由 2 改 3，其餘若需改動須逐項說明。
+- 單專案指令的既有輸出與 exit code 不變（`status` 離線且有快取的情形除外，如決定 7）。
+- 只用合成資料與本機 bare storage；不連網、不 commit、不 push、不改 git config、不動 `poc/` 與外層 `.review-*` 目錄。
+
+### 步驟結果（續二）
+
+- 步驟 3（批次與離線快取，2026-11-30；Opus 5.5 子代理開發，天城驗收；D19 尚待老爺確認）：
+  - 改動：
+    - `journal`：`user_version` 升 3；新增 `published_cache`、`published_cache_refs` 表；`PublishedCache`、`published_cache()`、`record_published()`（generation 不得倒退、只收 `refs/heads|tags/*`）。
+    - `storage-git`：新增 `StorageError::Unreachable` 與 `is_unreachable()`；只有 `fetch_head` 內 `ls-remote`／`fetch` 指令的 `GitError::Failed` 歸此類，不比對字串。
+    - `sync-core`：`fetch` 在 `record_trust` 之後寫快取（Push 成功後的讀回確認亦走 `fetch`）；新增 `CachedStatus`、`Engine::status_cached()`、`Engine::confirmed_at()`；`status` 改共用 `build_status`。
+    - `app-service`：`with_engine` 拆出不取鎖的 `engine_run`；`status_view`（僅 `is_unreachable()` 且有快取時回 `Stale`）；`batch_plan`、`batch_run`（整批一次鎖、事件 callback、六類結果、`all_ok`）；對應 DTO。
+    - `cli`：`batch <push|pull|fetch> [--plan] [--allow-dirty] [--repo]...`（exit：failed 3、refused／partial 1、鎖被持有 4、其餘 0）；`status` 離線且有快取時印「未確認」快取狀態，JSON 加 `stale`／`confirmed_at`／`error`，exit 3。
+    - 新增 `crates/sync-core/tests/cache.rs`（4 項）、`crates/app-service/tests/service.rs`（7 項）；journal ＋2、storage ＋1、dto ＋1、cli ＋2。
+    - 文件：`TASKS.md` T07、T08 列改為「PASS（Service／CLI 層，待交叉審查）」並寫明 UI 部分未涵蓋；`ARCHITECTURE.md` 新增「離線狀態與批次」一節。
+  - 驗證（天城 2026-11-30 獨立重跑）：`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo test --workspace` **158 通過、0 失敗**（基準 141，新增 17）。`git log` 仍在 `365e83b`、無 stash、無 local user 設定，未 commit。
+  - 天城檢視：`status_view` 的退回條件、`remote_failure` 分類、快取寫入位置、`batch_run` 的鎖與不中止邏輯皆與計畫相符；`coverage.rs`、`sync.rs`、`multi.rs`、`crypto.rs`、`repo.rs`、`manifest.rs` 與施工前備份逐檔比對相同。
+  - 突變檢查（子代理回報，天城未重做）：Fetch 失敗仍寫快取、`status_view` 對所有錯誤退回快取、`status_cached` 把缺物件當 equal、批次遇錯即中止、`all_ok` 恆為真、Push 以快取代替 Fetch、storage 把所有 `fetch_head` 錯誤歸為連不上、批次不持續持鎖——8 項皆被抓到。只確認「有測試失敗」，未逐一核對失敗原因。
+  - 既有測試改動三處（天城已核對）：
+    - `journal.rs` `schema_is_created_once_and_reopens`、`g07_v1_database_upgrades_to_v2_keeping_data`：版本斷言 2 → 3。
+    - `storage.rs` `transport_failure_is_an_error_not_a_rejection`：`fetch_head()` 斷言由 `Git(_)` 改為 `Unreachable(_)`（更具體，未放寬）；push 失敗仍斷言 `Git(_)`。
+  - 偏離計畫（待老爺隨 D19 一併確認）：
+    - 未嚴格測試先行（先寫產品碼再補測試），以突變檢查補償。
+    - Push 後的快取更新不另寫碼，靠讀回確認的 `fetch`。
+    - `batch_plan` 以連網 status 預告，會前進隔離 ref、信任點與快取（不發布、不動分支與工作區）。
+    - `skipped` 只用於「尚未發布」；dirty 歸 refused；未登記或目錄不存在歸 failed。
+    - 批次 Fetch 成功一律 succeeded，不分 unchanged。
+  - 已知限制與未測：
+    - 計畫預告不準的兩種情形：收件者改變需 checkpoint 時顯示「已是最新」但執行會發布；新 tag 不在已發布歷史內時顯示「將執行」。
+    - 認證失敗、遠端路徑不存在、`fetch` 指令因其他原因失敗，皆歸「連不上」而顯示快取（僅影響顯示，不影響同步判斷）。
+    - 從未發布的專案沒有快取，離線照舊報錯。
+    - 批次：單一專案 panic 會中止整批；無取消；CLI 無即時進度。
+    - `--repo` 指向已刪除目錄且大小寫或短路徑與登記值不同時，會判為未登記。
+    - stale 時間只有 UTC。
+    - 桌面 UI、真實 GitHub、SourceTree 未測。
+
+### 老爺裁決（2026-11-30，第二則）
+
+- 「採用，做步驟 4」：D19 與子代理五處偏離照現況採用。
+- 仍未裁決、維持現況：待決 #7（已發布 ref 能否移除）、#8（Pull 中途失敗的回報）、步驟 2 六條無專屬測試的路徑是否補測。
+
+### 步驟 4 實作計畫（2026-11-30 擬定；沿用前例：Opus 5.5 子代理開發，天城驗收）
+
+#### 現況（2026-11-30 讀碼確認）
+
+- D12 已部分存在：`sync-core` 的 Push 計畫比對「上一個物件的收件者」與本機可信清單，不同即強制完整 checkpoint（`recipients_changed`）。但只在下一次 Push 才發生，狀態上看不出哪些專案還沒輪替。
+- `verify_chain`：本機沒有信任點時直接接受（TOFU），註解標明 D13 的可信 checkpoint 指紋未實作。
+- `keystore`：`add_device`（須核對指紋）、`revoke_device`、`create_recovery_key`；可信清單各機各自維護，沒有傳遞機制——A 新增裝置 D 後，B 不知道 D，B 下次 Push 會以不含 D 的收件者重發 checkpoint。
+- D16：已撤銷簽署者的未接受版本回 `RevokedSigner`，沒有復原指令。
+- D12 第二點「manifest 只列最近一份 checkpoint 及其後的增量」是否已實作，需子代理讀碼確認並回報。
+
+#### 設計決定（記入 `DECISIONS.md` D20；天城擬定，待老爺確認）
+
+1. 待輪替：`StatusReport` 加 `rotation`（`None`＝不需要；否則列出 `extra`＝最新物件有、可信清單沒有的 device_id，與 `missing`＝反之）。離線快取路徑不提供此欄（無法確認）。
+2. `Service::rotation_overview()`：逐專案回報是否待輪替（連網）；`device_add`／`device_revoke` 本身不連網、行為不變，CLI 於輸出加一行提示執行輪替。
+3. `Service::rotate(repos, allow_dirty, on_event)`：先取各專案狀態，只對待輪替者執行 `push_report`，沿用步驟 3 的批次結果型別與 `all_ok`；非待輪替者列為 `unchanged`。本機領先的 commit 會一併發布（計畫輸出明示）；被 D18 決定 7 擋住者如實為 `refused`。
+4. 信任清單檔（`TrustBundle`）：
+   - 內容：格式版本、簽署裝置公開資訊、建立時間、完整可信清單（devices／recovery／revoked 的公開資訊）、保管庫 URL、各專案 `{project_id, branches, tags, generation, manifest_digest, storage_head}`（取自本機 journal 信任點；沒有信任點的專案不列）。
+   - 簽章：對 canonical bytes 以裝置 Ed25519 金鑰簽；沿用 `crypto` 既有的簽章與 canonical 序列化做法，不自創格式。
+   - 匯出不連網；若有專案待輪替無從得知（不連網），由 CLI 提示先輪替再匯出。
+5. 匯入規則：
+   - 驗簽失敗、格式不符、本機不在清單 devices 內、簽署者在本機已撤銷 → 整份拒絕，不做任何寫入。
+   - 簽署者不在本機可信清單：必須提供簽署者指紋並比對通過（新裝置加入）。
+   - 簽署者已在本機可信清單：可不提供指紋（既有裝置更新）。
+   - 套用為整份取代，但：本機已撤銷者維持撤銷（不恢復）；清單把本機列為撤銷時拒絕。
+   - 保管庫 URL：本機未設定時寫入（經 `validate_remote_url`）；已設定且不同時拒絕。
+   - 錨點：寫入 journal 新表（schema v4，不以 `projects` 為外鍵，專案尚未登記也可保存）；同一專案已有錨點時只許前進（generation 較大），倒退拒絕。
+6. 錨點檢查：`verify_chain` 在「沒有信任點」分支，若該專案有錨點——目前 manifest 的 generation 小於錨點 → 拒絕（回滾）；等於 → digest 必須相同；大於 → 自錨點的 storage head 起逐代驗證（沿用既有鏈驗證邏輯），錨點處 digest 不符或鏈不連續即拒絕。錨點的 storage head 不在目前 storage 歷史內亦拒絕。沒有錨點維持 TOFU，`Fetched`／`PullOutcome` 不改，另由 `Service` 提供可查詢「此專案首次信任是否經錨點」的方式（journal 記一欄即可）。
+7. 還原：`Service::restore` 對有錨點且錨點帶 allowlist 的專案，以錨點的 branches／tags 登記（仍與 manifest 取聯集，D18 決定 9）。
+8. 已撤銷簽署者：
+   - `Engine::inspect_revoked()`：不寫任何狀態（不寫 ref、信任點、快取、操作紀錄）；回傳自信任點起各版本的 `{generation, digest, signer, 是否已撤銷}` 與最新版本的 `target_refs`。
+   - `Engine::accept_revoked(digest)`：digest 必須是鏈上某一版本的完整 digest；寫入 journal「已接受例外」（project_id、generation、digest）並記一筆操作紀錄；之後 `open_manifest_at` 對已撤銷簽署者的版本，除信任點外另承認「generation ≤ 例外的 generation 且位於通往該 digest 的鏈上」者。例外之後由已撤銷裝置簽署的版本仍回 `RevokedSigner`。
+   - 接受後不自動 Pull；使用者照常 Fetch／Pull。之後的 Push 因收件者不同會發布完整 checkpoint（既有行為）。
+9. CLI：`device rotate [--plan] [--allow-dirty] [--repo]...`、`device trust-export --out <file>`、`device trust-import --file <file> [--fingerprint <fp>]`、`revoked inspect <repo>`、`revoked accept <repo> --digest <digest>`；`status` 文字與 JSON 加待輪替資訊（不待輪替時既有輸出不變，JSON 只多一個欄位）。
+10. 新裝置尚未被輪替而無法解密時，`Service` 層把解密失敗（無相符金鑰）轉成明確訊息：「此專案尚未加密給本機；請在已配對的裝置上執行輪替」。判定以錯誤型別為準，不比對字串。
+
+#### 子步驟
+
+- 4a 測試（每類至少一項；可與實作並行，但最後須以突變檢查證明有效）：
+  1. 新增裝置後 A 的 status 顯示待輪替（`missing` 含新裝置）；輪替後消失；新裝置可還原且兩端 SHA 一致；輪替前新裝置得到明確的「尚未加密給本機」訊息。
+  2. 撤銷後 status 顯示 `extra` 含被撤銷裝置；輪替後被撤銷裝置解不開新 manifest 與新物件；未輪替的專案持續顯示待輪替。
+  3. `rotate` 多專案：一個可輪替、一個本機落後而受阻、一個不需輪替 → 逐項結果正確、`all_ok` 為假。
+  4. 信任清單檔：匯出→新裝置以正確指紋匯入成功；指紋錯誤、簽章被改一個位元、內容被改、本機不在清單、簽署者已被本機撤銷 → 皆拒絕且 keystore、journal、config 無任何變動。
+  5. 既有裝置更新：A 新增 D 並匯出，B（已信任 A）不需指紋匯入後可信清單含 D；之後 B 的 Push 不會把 D 排除（收件者集合與 A 相同、不觸發多餘 checkpoint）。
+  6. 單向規則：B 已撤銷 C，匯入一份仍列 C 為裝置的舊清單 → C 仍為撤銷；清單把本機列為撤銷 → 拒絕。
+  7. 錨點：新裝置匯入後還原成功且標記為「經錨點」；保管庫被回滾到錨點之前 → 拒絕；錨點 generation 處換成另一份合法簽章但 digest 不同的 manifest → 拒絕；沒有錨點時維持 TOFU 且標記為未經錨點。
+  8. 錨點只許前進；URL 與已設定者不同時拒絕。
+  9. `inspect_revoked`：列出正確的 generation／signer；呼叫前後 ref、信任點、快取、操作紀錄完全相同。
+  10. `accept_revoked`：接受至某版本後 Fetch 成功到該版本；已撤銷裝置在其後再發布的版本仍被拒；digest 不在鏈上或非完整 digest → 拒絕；接受動作留下操作紀錄。
+  11. journal：v3→v4 升級保留資料；錨點與例外的讀寫。
+  12. CLI：上列五個指令的端到端各一；`status` JSON 待輪替欄位；不待輪替時既有輸出不變。
+- 4b `journal`：schema v4（錨點表、已接受例外表、首次信任是否經錨點）。
+- 4c `crypto`／`keystore`：`TrustBundle` 的建立、簽章、驗證與套用。
+- 4d `sync-core`：`rotation`、錨點檢查、`inspect_revoked`、`accept_revoked`。
+- 4e `app-service`／`cli`：服務方法、DTO、指令、明確的解密失敗訊息。
+- 4f 驗證：fmt、clippy（`-D warnings`）、`cargo test --workspace`；突變檢查（匯入不驗簽、不比對指紋、允許恢復已撤銷裝置、錨點檢查拿掉、錨點 digest 不比對、`accept_revoked` 不限 generation 上限、`inspect_revoked` 寫入信任點、輪替對不需輪替者也發布、待輪替判定恆為否），每項須被測試抓到並核對失敗原因與突變相符，還原後全綠。
+- 4g 文件：`TASKS.md`（S03、S04、S01 相關列與 D12／D13／D16 狀態）、`ARCHITECTURE.md`、crate 檔頭註解；D12 第二點的實作現況如實寫明。
+
+#### 邊界
+
+- 既有 158 項測試不得刪除或放寬；預期只有 journal 的 schema 版本斷言需改，其餘改動逐項說明。
+- 既有指令的輸出與 exit code 不變（`status` JSON 多一欄、待輪替時文字多一行除外）。
+- 信任清單檔不得含任何私鑰或復原金鑰祕密；測試須斷言檔案內容不含本機私鑰材料。
+- 只用合成資料與本機 bare storage；不連網、不 commit、不 push、不改 git config、不動 `poc/`、外層 `.review-*`、`.amagi/`、`DECISIONS.md`。
+
+### 步驟結果（續三）
+
+- 2026-12-01 **步驟 4 完成（D12、D13、D16 後續；D20 仍待老爺確認）**
+  - 經過：Opus 5.5 子代理於 2026-11-30 寫完實作、測試與文件後被停止，未跑突變檢查、未交回報告。天城 2026-12-01 查核殘留狀態後接手驗收，未再改動產品碼。
+  - 做了什麼（對照計畫設計決定 1–10，全部有對應實作）：
+    - `journal`：schema v4（錨點表、已接受例外表、首次信任是否經錨點）；`anchor`／`check_anchors`／`record_anchors`／`record_first_trust`／`first_trust_via_anchor`／`accept_revoked`／`is_revoked_accepted`。
+    - `crypto`：新增 `trust.rs`（`TrustBundlePayload`、`seal_trust_bundle`、`open_trust_bundle`；簽章範圍為網域前綴＋payload 原始位元組，拒絕未知欄位，上限 1 MiB）；`stream.rs` 區分 `NotARecipient`。
+    - `keystore`：`sign_trust_bundle`、`plan_trust_import`（只計算不寫入）、`apply_trust`。
+    - `sync-core`：`StatusReport.rotation`；`verify_chain` 無信任點時經錨點（`verify_from_anchor`、`walk_chain`）；`inspect_revoked`、`accept_revoked`、`revoked_walk`；`SyncError::AnchorRejected`。
+    - `app-service`：`rotation_overview`、`rotate`、`trust_export`、`trust_import`、`trust_origin`、`revoked_inspect`、`revoked_accept`；`ServiceError::NotRecipient`；DTO。
+    - `cli`：`device rotate`、`device trust-export`、`device trust-import`、`revoked inspect`、`revoked accept`；`status` 加待輪替資訊。
+    - 文件：`TASKS.md`（S01／S03／S04 列、「M2 步驟 4」表）、`ARCHITECTURE.md`「裝置生命週期」；D12 第二點讀碼確認已實作並寫明依據。
+  - 改了哪些檔：`crates/{journal,crypto,keystore,sync-core,app-service,cli}/src`；新增 `crates/crypto/src/trust.rs`、`crates/sync-core/tests/lifecycle.rs`（5 項）、`crates/app-service/tests/lifecycle.rs`（6 項）；既有測試檔追加 journal 3 項、keystore 2 項、crypto 2 項、cli 2 項；`TASKS.md`、`ARCHITECTURE.md`。
+  - 既有測試改動（比對子代理步驟 4 前備份）：僅 `journal/tests/journal.rs` 的 schema 版本斷言 3→4（6 行）；其餘既有測試無刪改。
+  - 驗證（天城 2026-12-01 獨立重跑）：
+    - `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0。
+    - `cargo test --workspace`：179 通過、0 失敗（步驟 3 基準 158，新增 21）；突變檢查前後各跑一次，結果相同。CLI 測試另單獨重跑一次通過（子代理 11-30 17:47 的 `full1.txt` 曾記錄 CLI 測試失敗，其時檔案仍在修改中；現況無法重現）。
+    - 突變檢查 10 項（子代理留下的腳本，天城執行；每項改後自動以原內容還原並比對）全部被抓到，失敗原因與突變相符：
+      - m1 匯入不驗簽 → crypto `d20_trust_bundle_tamper_*`（未回 `BadSignature`）、app-service `d20_trust_import_*`（「簽章改一個位元」匯入成功）。
+      - m2 不比對指紋 → keystore（未回 `FingerprintMismatch`）、app-service（「指紋錯誤」匯入成功）。
+      - m3 恢復已撤銷裝置 → keystore（被撤銷者回到 devices）、app-service（device_id 重複）。
+      - m4 拿掉錨點檢查 → sync-core `d20_anchor_is_enforced_on_first_trust`（回滾後仍 `Initialized`）。
+      - m5 錨點同代不比 digest → 同上測試另一斷言。
+      - m6 `accept_revoked` 不限上限 → `d20_accept_revoked_*`（接受 2 代，預期 1 代）。
+      - m7 `inspect_revoked` 寫信任點 → `d20_inspect_revoked_*`（前後快照不同）。
+      - m8 輪替不分需要與否 → `d20_rotate_*`（Succeeded，預期 Unchanged）。
+      - m9 待輪替恆為否 → `d20_added_device_*`（`rotation` 為 None）。
+      - m10 不區分未加密給本機 → `d20_service_new_device_*`（回一般失敗，預期 `NotRecipient`）。
+  - 已知限制與待審重點（天城讀碼所見，交 Codex 審查時列為重點）：
+    - 匯入為整份取代且不比較建立時間：已信任的簽署者的**舊**清單檔重放，會把本機之後才加入的裝置移出可信清單（不會恢復已撤銷者）。
+    - 匯入的三項寫入（錨點、保管庫 URL、可信清單）非原子，中途失敗未以故障注入測試。
+    - `verify_from_anchor` 以錯誤訊息前綴（「錨點的 manifest」）辨識錨點不符，屬字串比對。
+    - 沒有匯入清單檔的新裝置仍為 TOFU（只標記、不阻擋）；已有信任點的裝置不再檢查較新的錨點。
+    - 不提供「捨棄已撤銷裝置的版本」；信任清單檔由使用者自行搬移。
+  - 未做：未 commit、未 push；D20 尚待老爺確認；交叉審查待步驟 5 完成後一併進行（M2 計畫約定）。
+
+### 老爺裁決（2026-12-01）：先求最基本可用，不要做複雜
+
+- 老爺原話：「不能直接做到完再來測嗎」「先不用太複雜 最基本需求先能達到就好」。
+- 天城據此調整（天城的解讀，老爺可更正）：
+  - 目標改為「最小可用桌面版」：開得起來的視窗、專案清單與狀態、單專案 Fetch／Pull／Push、全部 Push／Pull。
+  - 步驟 5 只做保管庫 Private 驗證（S09，安全底線）；容量估算、storage 完整性檢查延後。
+  - B 段先做步驟 6、7 的最小版；步驟 8–11（精靈、安全頁、紀錄頁、安裝程式）延後，期間以 CLI 補足（裝置配對、新增專案等）。
+  - 中途不再逐步停下請示；天城連續施工，做到可試用再請老爺測。commit／push 仍須老爺確認。
+
+### 步驟 5（縮減版）實作計畫：保管庫 Private 驗證（S09）
+
+- 規則（D17 已核可的做法，取最簡）：
+  1. 保管庫 URL 為本機路徑（測試用 bare repo）→ `Local`，不適用、放行。
+  2. GitHub URL（`https://github.com/<o>/<r>[.git]`、`git@github.com:<o>/<r>[.git]`、`ssh://git@github.com/<o>/<r>[.git]`）→ 未登入 GET `https://api.github.com/repos/<o>/<r>`：
+     - 200 且 `private == false` → `Public`，禁止發布。
+     - 404 → 再以既有 Git 認證 `ls-remote` 成功 → `Private`，放行；失敗 → `Unconfirmed`，禁止發布。
+     - 其他（逾時、限流、5xx、格式異常）→ `Unconfirmed`，禁止發布。
+  3. 其他遠端主機 → `Unconfirmed`，禁止發布（v1 只支援 GitHub Private）。
+- 位置：`app-service`。`Service::storage_visibility()` 回報結果；`push`／`push_report`／`batch_run(push)`／`rotate` 在發布前檢查一次（整批只查一次），不通過回 `ServiceError::StorageNotPrivate`（新變體），不呼叫引擎。Fetch／Pull／status 不檢查。
+- 不做快取、不做 TTL、不需 GitHub token；請求不帶任何認證或使用者資訊。
+- 可測性：HTTP 探測抽成 trait，`Service` 可注入假探測；測試不得連外網。
+- CLI：`storage check` 顯示結果；Push 被擋時 exit 1 並說明原因。
+- 測試：URL 解析表；Public／404＋ls-remote 成功／404＋ls-remote 失敗／逾時／非 GitHub 主機／本機路徑 各一；Push、batch、rotate 被擋時 storage head 不變；既有 179 項不退化。
+- 突變：Public 也放行、Unconfirmed 也放行、rotate 不檢查——皆須被抓到。
+
+### 老爺裁決（2026-12-01，續）：主要目的
+
+- 老爺原話：「可以讓我像跟以往推上git 回家 公司都能繼續先前的工作為主要目的」。
+- 天城據此定優先序（天城的解讀）：
+  1. 步驟 5 縮減版（Private 驗證）——施工中（子代理）。
+  2. 兩台電腦實機走通「公司 Push → 家裡 Pull → 家裡 Push → 公司 Pull」（即 M1 步驟 9，CLI 即可）；需老爺提供個人 GitHub Private repo 作保管庫（待決 #5）。
+  3. 最小桌面視窗（專案清單、狀態、Push／Pull 按鈕）；其餘畫面延後。
+- 多分支批次、裝置生命週期等已完成者保留，不再擴充。
+
+### 保管庫測試 repo（2026-12-01，待決 #5 結案）
+
+- 老爺提供個人 Private repo：`https://github.com/Racious/amagi-sync-store.git`。
+- 天城唯讀確認（未寫入）：未登入 GitHub API 回 404、未登入網頁回 404、以本機 Git 認證 `ls-remote` exit 0 且無任何 ref（空 repo）→ 符合 D17「存在且非公開」。
+- 尚未登記為保管庫、尚未寫入任何內容；首次寫入前須出示步驟並待老爺確認，且先用合成專案。
+
+### 步驟結果（續四）
+
+- 2026-12-01 **步驟 5（縮減版）完成：保管庫 Private 驗證（S09）**
+  - 做了什麼：Opus 5.5 子代理實作，天城驗收。`app-service` 新增 `visibility.rs`（`StorageVisibility`、`classify_storage_url`、`VisibilityProbe`、`GitHubApiProbe`）、`Service::storage_visibility`／`with_probe`、`ServiceError::StorageNotPrivate`；`push`／`push_report`／`batch_run(push)`／`rotate` 取鎖後、呼叫引擎前檢查一次。`storage-git` 新增 `check_remote_access()`（ls-remote）。CLI 新增 `storage check`，Push 類被擋 exit 1。新依賴 `ureq 2`（rustls）。
+  - 改了哪些檔：`Cargo.toml`、`Cargo.lock`、`crates/app-service/{Cargo.toml,src/lib.rs,src/dto.rs,src/visibility.rs,tests/visibility.rs}`、`crates/storage-git/src/lib.rs`、`crates/cli/{src/app.rs,tests/cli.rs}`、`TASKS.md`、`ARCHITECTURE.md`。
+  - 驗證（天城獨立重跑）：fmt exit 0；clippy `-D warnings` exit 0；`cargo test --workspace` 195 通過、0 失敗（基準 179，新增 16）。
+  - 突變（子代理執行並回報，天城未重跑）：Public 放行、Unconfirmed 放行、rotate 不檢查，三項皆被測試抓到。
+  - 真實 GitHub 唯讀實測（天城，暫存資料目錄，未寫入遠端）：
+    - `https://github.com/Racious/amagi-sync-store.git` → 「Private（允許發布）」exit 0；檢查後 `ls-remote` 仍為 0 個 ref。
+    - 對照公開 repo `rust-lang/rust` → 「公開（禁止發布）」exit 1。
+  - 子代理回報的偏離：ls-remote 放在 `storage-git`；API 回 200 且 private 為真或 3xx 一律 `Unconfirmed`；`storage check` 不允許時 exit 1；CLI 被擋測試用非 GitHub 主機（子程序無法注入假探測）。天城判斷皆合理。
+  - 未解風險：
+    - **間歇失敗**：子代理 5 次全套中 2 次各失敗 1 項（`t07_batch_pull_*` 前置 restore；`s09_public_blocks_*` 前置 Push 回「發布結果未知」），重跑通過，根因未查明，疑為並行負載下 Windows 檔案存取。天城本次 1 次全套未重現。昨日步驟 4 的 `full1.txt` CLI 失敗可能同源。須列為 Codex 審查重點並另行追查。
+    - `Service::with_engine` 為公開 API，可繞過檢查；無快取，未登入 API 每小時 60 次限流；需 proxy 的環境會被擋；檢查與發布之間的時間差無法防範。
+  - 未做：容量估算、storage 完整性檢查（依老爺裁決延後）；未 commit、未 push。
+
+### 真實 GitHub 實機測試（2026-12-01；老爺核可「可以，開始測」；即 M1 步驟 9 的單機雙裝置部分）
+
+- 環境：本機一台 Windows、兩個暫存資料目錄模擬裝置 A／B（各自金鑰、互相以指紋配對）；合成專案（3 個 commit）；保管庫 `https://github.com/Racious/amagi-sync-store.git`；CLI debug build（工作目錄未提交版本）。
+- 結果（皆 exit 0）：
+  - `storage check` → Private（允許發布）。
+  - A Push → 「已發布第 1 代（完整 checkpoint），並已確認遠端可讀」。
+  - B `restore` → HEAD `5cb89d3c…` 與 A 相同；3 個 commit 齊全；還原後的 repo 沒有任何 git remote。
+  - B 提交＋Push（第 2 代）→ A status `Behind(1)` → A Pull fast-forward 到 `11595365…`，兩端 HEAD 相同、A 工作區乾淨。
+  - A 提交＋Push（第 3 代）→ B Pull fast-forward 到 `317c0e47…`，兩端 HEAD 相同。
+- 保管庫檢查（另行 clone 檢視）：3 個 commit（作者 `amagi-sync <sync@amagi.invalid>`、訊息 `amagi-sync: publish`）；檔案只有 `projects/<uuid>/manifest.age` 與 3 個 `objects/*.age`，檔頭皆為 `age-encryption.org/v1`；全歷史搜尋合成標記字串、檔名、commit 訊息、`refs/heads`、私鑰標記皆 0 筆。
+- 觀察：A、B 工作區檔案逐位元組比對只差換行（A 為手寫 LF、B 由 Git 依 `core.autocrlf` 簽出為 CRLF）；commit 內容與 HEAD 完全相同，屬 Git 設定行為，非同步差異。
+- 未涵蓋：真正的第二台電腦（不同機器、不同 Git 登入）；release build；公司網路／proxy；大型專案；斷線中途。
+- 殘留：保管庫內留有此合成專案的密文（專案 `3a32593f-…`）；暫存目錄 `scratchpad/real-e2e` 含測試金鑰。
+
+### 交叉審查 r1（2026-12-01）
+
+- 交辦單／報告／評估：`.amagi/reports/2026-12-01-m2-engine-r1-{brief,review,resolution}.md`。
+- Codex 結論：R1 高、R2–R4 中，皆有隔離合成反例；間歇失敗未能歸因。天城全數採納、無異議。
+- 老爺裁決（2026-12-01）：「依建議修正」——R1 錨點納入從未發布判斷；R2 `storage_add` 冪等；R3 方案甲（CAS 前後重查 checkout 狀態）；R4 匯入改為新增合併＋撤銷聯集（D20 設計調整）；保留 Git 失敗診斷；更正 TASKS.md。
+
+### 步驟結果（續五）：交叉審查 r1 修正
+
+- 2026-12-07 **R1–R4 修正驗收完成**
+  - 做了什麼：子代理 2026-12-01 施工後工作階段中斷、未交回報告；天城 2026-12-02 查核無殘留突變，2026-12-07 逐項讀碼並獨立驗證。修正位置、回歸測試與突變結果見 `.amagi/reports/2026-12-01-m2-engine-r1-resolution.md`「修正與驗證證據」。
+  - 改了哪些檔：`crates/{sync-core,keystore,journal,storage-git,git-adapter,app-service,cli}` 的 src 與 tests；`TASKS.md`、`ARCHITECTURE.md`、`DECISIONS.md`。
+  - 驗證：fmt exit 0；clippy `-D warnings` exit 0；`cargo test --workspace` 203 通過、0 失敗（新增 8 項 `m2r1_*`）；五處突變（R1、R2、R3 前、R3 後、R4）皆被對應回歸測試抓到，還原後全綠。
+  - 既有測試改動：僅 `storage.rs` 一處斷言改為要求帶診斷（更嚴格）。
+
+### after-task-review（2026-12-07，M2 A 段）
+
+- 專案內沒有 `.amagi/after-task-review.md` 通用清單（全域工作流提及）；本次以下列自問代替，未自行建立該檔。
+- 需求是否達成：A 段步驟 1–5 完成（步驟 5 依老爺裁決縮減）；主要目的「公司 Push、回家 Pull」已在真實 GitHub 以單機雙資料目錄走通。
+- 證據是否客觀：fmt／clippy／test 皆天城親跑；步驟 4 與 r1 修正的突變由天城執行；步驟 2、3、5 的突變僅子代理陳述。
+- 未解風險：間歇測試失敗根因未明；真正的第二台電腦未測；D20 整體設計未經老爺確認；待決 #7、#8。
+- 流程檢討：
+  - 子代理三度在工作階段結束時中斷（步驟 4、r1 修正），每次都得重新查核；長時間任務應拆小，並讓子代理邊做邊把進度寫到暫存檔。
+  - 步驟 4 範圍由天城擴增而未先說明代價，導致老爺對進度的預期落空。
+  - 未提交成果累積到約六千行才送審，審查與中斷風險都被放大；之後每步完成即送審提交。
+- 歸檔：M2 工作線尚有 B 段未做，屬未結案，依規則保留於本檔，不搬移。

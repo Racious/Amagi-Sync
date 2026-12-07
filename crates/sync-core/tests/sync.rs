@@ -757,11 +757,20 @@ fn pull_not_on_branch_only_updates_isolated_ref() {
     w.run(&a, P1, |e| e.push(false)).unwrap();
     w.g(&rb, &["checkout", "-q", "-b", "feature"]);
     let before = w.g(&rb, &["rev-parse", "main"]);
+    // D18 決定 8：不在選定分支時，選定分支改以帶舊值的 update-ref 快轉（原為 RefusedNotOnBranch、main 不動）；
+    // 目前 checkout 的 feature 與工作區不受影響
     assert_eq!(
         w.run(&b, P1, |e| e.pull()).unwrap(),
-        PullOutcome::RefusedNotOnBranch
+        PullOutcome::FastForwarded {
+            from: before.clone(),
+            to: head(&w, &ra)
+        }
     );
-    assert_eq!(w.g(&rb, &["rev-parse", "main"]), before);
+    assert_eq!(w.g(&rb, &["rev-parse", "main"]), head(&w, &ra));
+    assert_eq!(w.g(&rb, &["rev-parse", "refs/amagi/safety/main"]), before);
+    assert_eq!(w.g(&rb, &["symbolic-ref", "HEAD"]), "refs/heads/feature");
+    assert_eq!(head(&w, &rb), before);
+    assert_eq!(w.g(&rb, &["status", "--porcelain"]), "");
     assert_eq!(
         w.g(&rb, &["rev-parse", "refs/remotes/amagi/main"]),
         head(&w, &ra)

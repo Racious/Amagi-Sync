@@ -418,7 +418,8 @@ fn transport_failure_is_an_error_not_a_rejection() {
         &missing.to_str().unwrap().replace('\\', "/"),
     )
     .unwrap();
-    assert!(matches!(a.fetch_head(), Err(StorageError::Git(_))));
+    // D19：連不上遠端歸為可區分的 Unreachable（原為 Git(_)）；push 失敗維持 Git(_)（結果未知，不得當成離線）
+    assert!(matches!(a.fetch_head(), Err(StorageError::Unreachable(_))));
     assert!(matches!(
         a.publish(None, &[(mpath(P1), b"m".to_vec())]),
         Err(StorageError::Git(_))
@@ -559,10 +560,14 @@ fn prepare_has_no_remote_side_effect_and_prepared_is_bound_to_its_mirror() {
 
     // 另一個鏡像沒有這個 commit，不得代為推送
     let b = env.storage("b.git");
-    assert!(matches!(
-        b.publish_prepared(&p),
-        Err(StorageError::StalePrepared)
-    ));
+    // M2 r1：分類不變，另保留經遮罩的 rev-list exit code 與 stderr 供診斷
+    match b.publish_prepared(&p) {
+        Err(StorageError::StalePrepared { detail: Some(d) }) => {
+            assert!(d.contains("rev-list") && d.contains("exit 128"), "{d}");
+            assert!(!d.contains("stderr 空白"), "{d}");
+        }
+        other => panic!("應為帶診斷的 StalePrepared：{other:?}"),
+    }
     assert_eq!(env.remote_head(), None);
 
     assert_eq!(
@@ -660,4 +665,40 @@ fn works_under_safe_bare_repository_explicit() {
     assert_eq!(a.fetch_head().unwrap().as_deref(), Some(c1.as_str()));
     assert_eq!(a.read(&c1, &mpath(P1)).unwrap().unwrap(), b"m");
     assert!(a.contains(&c1, &c1).unwrap());
+}
+
+/// D19：只有「連不上保管庫」歸為 unreachable；回滾、改寫、不合規 tree、push 結果未知一律不是。
+#[test]
+fn t08_only_connection_failures_are_unreachable() {
+    let env = Env::new();
+    let a = env.storage("a.git");
+    let c1 = published(a.publish(None, &[(mpath(P1), b"g1".to_vec())]).unwrap());
+    let c2 = published(
+        a.publish(Some(&c1), &[(mpath(P1), b"g2".to_vec())])
+            .unwrap(),
+    );
+    a.fetch_head().unwrap();
+
+    // 遠端搬走：連不上
+    let away = env.root.join("remote-away.git");
+    std::fs::rename(&env.remote, &away).unwrap();
+    let e = a.fetch_head().unwrap_err();
+    assert!(e.is_unreachable(), "{e:?}");
+    // push 失敗的結果未知，不得歸為連不上
+    let prepared = a
+        .prepare(Some(&c2), &[(mpath(P1), b"g3".to_vec())])
+        .unwrap();
+    let e = a.publish_prepared(&prepared).unwrap_err();
+    assert!(!e.is_unreachable(), "{e:?}");
+    std::fs::rename(&away, &env.remote).unwrap();
+
+    // 回滾
+    env.set_remote_main(&c1);
+    let e = a.fetch_head().unwrap_err();
+    assert!(matches!(e, StorageError::Rewound { .. }) && !e.is_unreachable());
+    env.set_remote_main(&c2);
+    // 不合規 tree
+    env.forge_remote(Some(&c2), &[("100644", "README.md", b"x")]);
+    let e = a.fetch_head().unwrap_err();
+    assert!(matches!(e, StorageError::UnexpectedEntry(_)) && !e.is_unreachable());
 }

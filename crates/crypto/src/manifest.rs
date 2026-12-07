@@ -3,6 +3,8 @@
 //! - 簽章範圍：網域前綴 ＋ `payload_json` 的**原始位元組**（D02）；先驗簽，通過才解析。
 //! - 物件清單：最近一份完整 checkpoint 起，之後的增量依序排列（D12）。
 //! - 解析時拒絕未知欄位；任何格式異常一律視為不可信。
+//! - ref 只接受 `refs/heads/*` 與 `refs/tags/*`（至少一個分支）；同一物件鏈內 tag 不得改值，
+//!   跨代規則（已發布 ref 不得消失、tag 不得移動）見 [`check_refs_follow`]（D18）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +40,7 @@ pub struct ObjectEntry {
     pub plaintext_sha256: String,
     pub plaintext_len: u64,
     pub prerequisites: Vec<String>,
-    /// 此 bundle 帶來的 `refs/heads/<branch>` → commit SHA
+    /// 此 bundle 帶來的 `refs/heads/<branch>` → commit SHA、`refs/tags/<tag>` → tag 物件或 commit SHA
     pub refs: BTreeMap<String, String>,
     /// 此物件加密給哪些裝置（device_id）
     pub recipients: Vec<String>,
@@ -87,19 +89,31 @@ impl VerifiedManifest {
     }
 }
 
-fn is_hex(s: &str, len: usize) -> bool {
+pub(crate) fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_uuid(s: &str) -> bool {
+pub(crate) fn is_uuid(s: &str) -> bool {
     validate_device_id(s).is_ok()
 }
 
 /// `refs/heads/<branch>`，branch 需符合 git-adapter 的嚴格規則（此處重複同一組限制以免循環相依）。
 fn is_branch_ref(r: &str) -> bool {
-    let Some(b) = r.strip_prefix("refs/heads/") else {
-        return false;
-    };
+    r.strip_prefix("refs/heads/")
+        .is_some_and(is_safe_short_name)
+}
+
+/// `refs/tags/<tag>`，短名規則與分支相同（D18）。
+fn is_tag_ref(r: &str) -> bool {
+    r.strip_prefix("refs/tags/").is_some_and(is_safe_short_name)
+}
+
+/// 只接受分支與 tag 兩個命名空間；`refs/notes`、`refs/remotes` 等一律拒絕。
+fn is_allowed_ref(r: &str) -> bool {
+    is_branch_ref(r) || is_tag_ref(r)
+}
+
+pub(crate) fn is_safe_short_name(b: &str) -> bool {
     !b.is_empty()
         && b.len() <= 200
         && b.chars()
@@ -145,9 +159,13 @@ impl ManifestPayload {
             return Err(bad("target_refs 為空"));
         }
         for (r, sha) in &self.target_refs {
-            if !is_branch_ref(r) || !is_hex(sha, 40) {
+            if !is_allowed_ref(r) || !is_hex(sha, 40) {
                 return Err(bad("target_refs 格式錯誤"));
             }
+        }
+        // allowlist 至少一個分支；tag 只能隨已發布分支存在（D18）
+        if !self.target_refs.keys().any(|r| is_branch_ref(r)) {
+            return Err(bad("target_refs 至少要有一個分支"));
         }
         let Some(first) = self.objects.first() else {
             return Err(bad("objects 為空"));
@@ -184,8 +202,12 @@ impl ManifestPayload {
                 return Err(bad("物件未帶任何 ref"));
             }
             for (r, sha) in &o.refs {
-                if !is_branch_ref(r) || !is_hex(sha, 40) {
+                if !is_allowed_ref(r) || !is_hex(sha, 40) {
                     return Err(bad("物件 refs 格式錯誤"));
+                }
+                // 同一物件鏈內 tag 不可改值（D18：tag 一經發布不可移動）
+                if is_tag_ref(r) && tips.get(r.as_str()).is_some_and(|prev| *prev != sha) {
+                    return Err(bad("同一物件鏈內 tag 改指向"));
                 }
                 tips.insert(r, sha);
             }
@@ -283,6 +305,32 @@ pub fn check_follows(
             "第 {} 代的前代 digest 與第 {} 代不符",
             next.payload.generation, prev_generation
         )));
+    }
+    Ok(())
+}
+
+/// 跨代 ref 規則（D18 決定 3）：`prev` 已發布的每個 ref 都須仍在 `next`，tag 須同值。
+/// checkpoint 會重置物件鏈，鏈內檢查涵蓋不到跨代，因此接收端須逐代呼叫。
+pub fn check_refs_follow(
+    prev: &ManifestPayload,
+    next: &ManifestPayload,
+) -> Result<(), CryptoError> {
+    for (r, sha) in &prev.target_refs {
+        match next.target_refs.get(r) {
+            None => {
+                return Err(CryptoError::BrokenChain(format!(
+                    "第 {} 代移除了已發布的 {r}",
+                    next.generation
+                )))
+            }
+            Some(n) if is_tag_ref(r) && n != sha => {
+                return Err(CryptoError::BrokenChain(format!(
+                    "第 {} 代移動了已發布的 tag {r}",
+                    next.generation
+                )))
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

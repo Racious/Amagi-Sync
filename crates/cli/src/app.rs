@@ -1,18 +1,20 @@
-//! 指令定義與執行。所有同步動作都在 [`SyncLock`] 之下進行（UI 與 CLI 共用同一把鎖）。
+//! 指令定義與文字／JSON 呈現。實際動作一律交給 [`amagi_app_service::Service`]
+//! （與桌面程式共用同一核心與互斥鎖）；本模組只負責參數解析、輸出格式與 exit code。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use amagi_crypto::DevicePublic;
-use amagi_git_adapter::{validate_remote_url, ConfigPolicy, Git, GitExe};
-use amagi_journal::{Journal, JournalError, SyncLock};
-use amagi_keystore::KeyStore;
-use amagi_storage_git::GitStorage;
-use amagi_sync_core::{
-    cleanup_temp, Engine, EngineConfig, PullOutcome, PushOutcome, SyncError, TrustSet,
-    DEFAULT_MAX_BUNDLE_BYTES,
+use amagi_app_service::dto::{
+    AcceptedRevokedDto, BatchPlanDto, BatchResultDto, RefPullDto, RefPushDto, RevokedInspectionDto,
+    RotationDto, RotationItemDto, StorageVisibilityDto, TrustExportDto, TrustImportedDto,
 };
-use clap::{Parser, Subcommand};
-use serde::{Deserialize, Serialize};
+use amagi_app_service::{
+    AllowlistEdit, BatchKind, BatchOutcome, BatchResult, BatchStatus, PlanAction, RotationState,
+    Service, ServiceError, StatusView, StorageVisibility,
+};
+use amagi_sync_core::{
+    PullOutcome, PullReport, PushOutcome, PushReport, RefPullResult, RefPushResult, StatusReport,
+};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 
 pub const EXIT_OK: u8 = 0;
@@ -102,6 +104,53 @@ pub enum Cmd {
         #[arg(long)]
         repo: PathBuf,
     },
+    /// 批次：逐專案依序 Push／Pull／Fetch（單一專案失敗不中止其餘）；--plan 只出計畫
+    Batch {
+        kind: BatchKindArg,
+        /// 只列出計畫（將執行／略過＋原因），不發布、不改分支與工作區
+        #[arg(long)]
+        plan: bool,
+        /// 工作區有未提交變更時，確認只同步已提交內容（Push）
+        #[arg(long)]
+        allow_dirty: bool,
+        /// 指定專案（可重複）；省略即全部已登記專案
+        #[arg(long)]
+        repo: Vec<PathBuf>,
+    },
+    /// 已撤銷裝置簽署的版本：檢視（不改任何狀態）或明確接受到某個 digest 為止
+    Revoked {
+        #[command(subcommand)]
+        cmd: RevokedCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RevokedCmd {
+    /// 列出信任點之後各版本的簽署裝置、generation、digest 與最新版本的 ref（不改任何狀態）
+    Inspect { repo: PathBuf },
+    /// 接受已撤銷裝置簽署的版本，只到指定的完整 manifest digest 為止（留操作紀錄；不自動 Pull）
+    Accept {
+        repo: PathBuf,
+        #[arg(long)]
+        digest: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum BatchKindArg {
+    Push,
+    Pull,
+    Fetch,
+}
+
+impl From<BatchKindArg> for BatchKind {
+    fn from(k: BatchKindArg) -> Self {
+        match k {
+            BatchKindArg::Push => BatchKind::Push,
+            BatchKindArg::Pull => BatchKind::Pull,
+            BatchKindArg::Fetch => BatchKind::Fetch,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -127,6 +176,29 @@ pub enum DeviceCmd {
         #[arg(long)]
         show_secret: bool,
     },
+    /// 輪替：對待輪替的專案發布完整 checkpoint（本機領先的 commit 會一併發布）；--plan 只出計畫
+    Rotate {
+        #[arg(long)]
+        plan: bool,
+        /// 工作區有未提交變更時，確認只同步已提交內容
+        #[arg(long)]
+        allow_dirty: bool,
+        /// 指定專案（可重複）；省略即全部已登記專案
+        #[arg(long)]
+        repo: Vec<PathBuf>,
+    },
+    /// 匯出以本機金鑰簽署的信任清單檔（可信清單、保管庫 URL、各專案信任錨點；不含祕密）
+    TrustExport {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// 匯入信任清單檔；簽署裝置不在本機可信清單時須以 --fingerprint 核對其指紋
+    TrustImport {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        fingerprint: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -138,6 +210,8 @@ pub enum StorageCmd {
     },
     /// 顯示保管庫設定與最後驗證的 head（不連網）
     Info,
+    /// 檢查保管庫是否為 GitHub Private repository（連網；未確認為 Private 時 exit 1，Push 類指令會被拒絕）
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -146,13 +220,30 @@ pub enum ProjectCmd {
     Add {
         #[arg(long)]
         repo: PathBuf,
+        /// 要同步的分支（可重複指定；至少一個）
         #[arg(long, default_value = "main")]
-        branch: String,
+        branch: Vec<String>,
+        /// 要同步的 tag（可重複指定；只發布明確選取的 tag）
+        #[arg(long)]
+        tag: Vec<String>,
         #[arg(long)]
         project_id: Option<String>,
     },
     /// 列出已登記專案
     List,
+    /// 增刪已登記專案的分支與 tag allowlist
+    Allow {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        add_branch: Vec<String>,
+        #[arg(long)]
+        remove_branch: Vec<String>,
+        #[arg(long)]
+        add_tag: Vec<String>,
+        #[arg(long)]
+        remove_tag: Vec<String>,
+    },
 }
 
 pub struct Out {
@@ -171,199 +262,320 @@ impl Out {
     }
 }
 
-/// 不含祕密的本機設定。
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    git_path: PathBuf,
-    storage_id: Option<String>,
-}
-
-struct Home {
-    dir: PathBuf,
-}
-
-type Res<T> = Result<T, String>;
-
-impl Home {
-    fn new(dir: Option<PathBuf>) -> Res<Home> {
-        let dir = match dir {
-            Some(d) => d,
-            None => std::env::var_os("LOCALAPPDATA")
-                .map(|p| PathBuf::from(p).join("AmagiSync"))
-                .ok_or("找不到 LOCALAPPDATA，請以 --data-dir 指定資料目錄")?,
-        };
-        if !dir.is_absolute() {
-            return Err("資料目錄須為絕對路徑".into());
-        }
-        Ok(Home { dir })
-    }
-    fn config_path(&self) -> PathBuf {
-        self.dir.join("config.json")
-    }
-    fn db(&self) -> PathBuf {
-        self.dir.join("amagi.db")
-    }
-    fn keys(&self) -> KeyStore {
-        KeyStore::new(&self.dir.join("keys"))
-    }
-    fn tmp(&self) -> PathBuf {
-        self.dir.join("tmp")
-    }
-    fn no_hooks(&self) -> PathBuf {
-        self.dir.join("no-hooks")
-    }
-    fn mirror(&self, storage_id: &str) -> PathBuf {
-        self.dir.join("mirrors").join(format!("{storage_id}.git"))
-    }
-    fn lock(&self) -> Res<SyncLock> {
-        SyncLock::try_acquire(&self.dir.join("amagi.lock")).map_err(|e| match e {
-            JournalError::Busy => BUSY.to_string(),
-            other => other.to_string(),
-        })
-    }
-    fn load_config(&self) -> Res<Config> {
-        let bytes = std::fs::read(self.config_path())
-            .map_err(|_| "尚未初始化，請先執行 amagi-sync init".to_string())?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("config.json 格式錯誤：{e}"))
-    }
-    fn save_config(&self, c: &Config) -> Res<()> {
-        let tmp = self.dir.join("config.json.tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(c).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, self.config_path()).map_err(|e| e.to_string())
-    }
-    fn git(&self, c: &Config) -> Res<Git> {
-        let exe = GitExe::at(&c.git_path).map_err(|e| e.to_string())?;
-        Ok(Git::new(exe, ConfigPolicy::Inherit))
-    }
-}
-
-const BUSY: &str = "另一個 Amagi Sync 操作正在進行（UI 或 CLI），請稍後再試";
-
-/// 絕對化並正規化路徑（存在時取 canonical，去掉 Windows 的 `\\?\` 前綴）。
-fn normalize(p: &Path) -> Res<PathBuf> {
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir().map_err(|e| e.to_string())?.join(p)
-    };
-    let c = if abs.exists() {
-        std::fs::canonicalize(&abs).map_err(|e| e.to_string())?
-    } else {
-        abs
-    };
-    let s = c.to_string_lossy();
-    Ok(PathBuf::from(
-        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
-    ))
-}
+type Res<T> = Result<T, ServiceError>;
 
 pub fn run(cli: Cli) -> Out {
-    let home = match Home::new(cli.data_dir) {
-        Ok(h) => h,
-        Err(e) => return error(e),
+    let svc = match Service::new(cli.data_dir) {
+        Ok(s) => s,
+        Err(e) => return service_error(e),
     };
     let r = match cli.cmd {
-        Cmd::Init { git } => init(&home, git),
-        Cmd::Device { cmd } => device(&home, cmd),
-        Cmd::Storage { cmd } => storage(&home, cmd),
-        Cmd::Project { cmd } => project(&home, cmd),
-        Cmd::Status { repo } => with_engine(&home, &repo, |e| {
-            let s = e.status().map_err(sync_err)?;
-            let rel = s.relation.map(|r| format!("{r:?}"));
-            Ok(Out::ok(
-                json!({
-                    "published": s.fetched.published,
-                    "generation": s.fetched.generation,
-                    "local": s.preflight.local,
-                    "relation": rel,
-                    "dirty": s.preflight.dirty,
-                    "on_branch": s.preflight.on_branch,
-                    "unsupported": s.preflight.unsupported,
-                }),
-                format!(
-                    "已發布：{}（第 {} 代）\n本機：{}\n關係：{}\n未提交變更：{}{}",
-                    s.fetched.published.as_deref().unwrap_or("尚未發布"),
-                    s.fetched
-                        .generation
-                        .map(|g| g.to_string())
-                        .unwrap_or_else(|| "—".into()),
-                    s.preflight.local.as_deref().unwrap_or("分支尚未建立"),
-                    rel.as_deref().unwrap_or("—"),
-                    if s.preflight.dirty { "有" } else { "無" },
-                    if s.preflight.unsupported.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n不支援：{}", s.preflight.unsupported.join("；"))
-                    }
-                ),
-            ))
+        Cmd::Init { git } => init(&svc, git),
+        Cmd::Device { cmd } => device(&svc, cmd),
+        Cmd::Storage { cmd } => storage(&svc, cmd),
+        Cmd::Project { cmd } => project(&svc, cmd),
+        Cmd::Status { repo } => svc.status_view(&repo).map(|v| match v {
+            StatusView::Fresh { report, .. } => status_out(report),
+            StatusView::Stale {
+                report,
+                confirmed_at,
+                reason,
+            } => stale_status_out(report, confirmed_at, &reason),
         }),
-        Cmd::Fetch { repo } => with_engine(&home, &repo, |e| {
-            let f = e.fetch().map_err(sync_err)?;
-            Ok(Out::ok(
-                json!({"published": f.published, "generation": f.generation, "applied": f.applied}),
+        Cmd::Fetch { repo } => svc.fetch(&repo).map(|f| {
+            Out::ok(
+                json!({"published": f.published, "generation": f.generation, "applied": f.applied,
+                       "refs": f.refs}),
                 format!(
                     "已取得：{}（套用 {} 個物件）",
                     f.published.as_deref().unwrap_or("尚未發布"),
                     f.applied
                 ),
-            ))
+            )
         }),
-        Cmd::Pull { repo } => with_engine(&home, &repo, |e| {
-            let o = e.pull().map_err(sync_err)?;
-            Ok(pull_out(o))
-        }),
-        Cmd::Push { repo, allow_dirty } => with_engine(&home, &repo, |e| {
-            let o = e.push(allow_dirty).map_err(sync_err)?;
-            Ok(push_out(o))
-        }),
+        Cmd::Pull { repo } => svc.pull_report(&repo).map(pull_report_out),
+        Cmd::Push { repo, allow_dirty } => svc.push_report(&repo, allow_dirty).map(push_report_out),
         Cmd::Restore {
             project_id,
             repo,
             branch,
-        } => restore(&home, &project_id, &repo, &branch),
-        Cmd::History { repo } => history(&home, &repo),
-        Cmd::Recover { repo } => with_engine(&home, &repo, |e| {
-            let r = e.recover().map_err(sync_err)?;
+        } => svc.restore(&project_id, &repo, &branch).map(pull_out),
+        Cmd::History { repo } => history(&svc, &repo),
+        Cmd::Recover { repo } => svc.recover(&repo).map(|r| {
             let items: Vec<Value> = r
                 .iter()
                 .map(|x| json!({"operation_id": x.operation_id, "state": format!("{:?}", x.state)}))
                 .collect();
-            Ok(Out::ok(
+            Out::ok(
                 json!({"resolved": items}),
                 format!("已查證 {} 筆中斷的操作", r.len()),
-            ))
+            )
         }),
+        Cmd::Batch {
+            kind,
+            plan,
+            allow_dirty,
+            repo,
+        } => batch(&svc, kind.into(), plan, allow_dirty, &repo),
+        Cmd::Revoked { cmd } => revoked(&svc, cmd),
     };
-    r.unwrap_or_else(|e| {
-        if e == BUSY {
-            Out {
-                code: EXIT_BUSY,
-                json: json!({"error": e}),
-                text: e,
-            }
-        } else {
-            error(e)
-        }
-    })
+    r.unwrap_or_else(service_error)
 }
 
-fn error(e: String) -> Out {
+/// 連網確認的狀態（M1 起的輸出格式，不變）。
+fn status_out(s: StatusReport) -> Out {
+    let rel = s.relation.map(|r| format!("{r:?}"));
+    let refs: Vec<Value> = s
+                .refs
+                .iter()
+                .map(|r| {
+                    json!({"name": r.name, "local": r.local, "published": r.published,
+                           "relation": r.relation.map(|x| format!("{x:?}")), "conflict": r.conflict})
+                })
+                .collect();
+    let detail = if s.refs.len() > 1 {
+        let lines: Vec<String> = s
+            .refs
+            .iter()
+            .map(|r| {
+                let state = match (&r.relation, r.conflict) {
+                    (_, true) => "tag 與已發布值不同".to_string(),
+                    (Some(x), _) => format!("{x:?}"),
+                    (None, _) if r.published.is_none() => "尚未發布".into(),
+                    (None, _) => "本機沒有".into(),
+                };
+                format!("  {}：{state}", r.name)
+            })
+            .collect();
+        format!("\n各 ref：\n{}", lines.join("\n"))
+    } else {
+        String::new()
+    };
+    Out::ok(
+        json!({
+            "published": s.fetched.published,
+            "generation": s.fetched.generation,
+            "local": s.preflight.local,
+            "relation": rel,
+            "dirty": s.preflight.dirty,
+            "on_branch": s.preflight.on_branch,
+            "unsupported": s.preflight.unsupported,
+            "refs": refs,
+            "rotation": s.rotation.clone().map(|r| serde_json::to_value(RotationDto::from(r)).unwrap_or(Value::Null)),
+        }),
+        format!(
+            "已發布：{}（第 {} 代）\n本機：{}\n關係：{}\n未提交變更：{}{}{detail}{}",
+            s.fetched.published.as_deref().unwrap_or("尚未發布"),
+            s.fetched
+                .generation
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "—".into()),
+            s.preflight.local.as_deref().unwrap_or("分支尚未建立"),
+            rel.as_deref().unwrap_or("—"),
+            if s.preflight.dirty { "有" } else { "無" },
+            if s.preflight.unsupported.is_empty() {
+                String::new()
+            } else {
+                format!("\n不支援：{}", s.preflight.unsupported.join("；"))
+            },
+            s.rotation
+                .as_ref()
+                .map(|r| format!(
+                    "\n待輪替：{}；請執行 amagi-sync device rotate",
+                    rotation_text(&r.extra, &r.missing)
+                ))
+                .unwrap_or_default()
+        ),
+    )
+}
+
+/// 待輪替差異的文字（D20）。
+fn rotation_text(extra: &[String], missing: &[String]) -> String {
+    let mut parts = vec![];
+    if !extra.is_empty() {
+        parts.push(format!("仍加密給已不在可信清單的裝置 {}", extra.join("、")));
+    }
+    if !missing.is_empty() {
+        parts.push(format!("尚未加密給 {}", missing.join("、")));
+    }
+    parts.join("；")
+}
+
+/// 離線且有快取（D19）：印出最後確認的狀態並標記「未確認」；exit code 與現行離線錯誤相同。
+fn stale_status_out(s: StatusReport, confirmed_at: i64, reason: &str) -> Out {
+    let base = status_out(s);
+    let when = fmt_utc(confirmed_at);
+    let mut json = base.json;
+    json["stale"] = Value::Bool(true);
+    json["confirmed_at"] = json!(confirmed_at);
+    json["error"] = json!(reason);
     Out {
         code: EXIT_ERROR,
-        json: json!({"error": e}),
-        text: format!("錯誤：{e}"),
+        json,
+        text: format!(
+            "未確認（最後確認於 {when}）：連不上保管庫，以下為最後確認的已發布狀態，不代表遠端目前狀態\n原因：{reason}\n{}",
+            base.text
+        ),
     }
 }
 
-fn sync_err(e: SyncError) -> String {
-    e.to_string()
+/// Unix 秒 → `YYYY-MM-DD HH:MM:SS UTC`（不引入時間套件）。
+fn fmt_utc(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Howard Hinnant 的 civil_from_days
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
 }
+
+// ───────────── 批次（D19） ─────────────
+
+fn batch_status_text(s: BatchStatus) -> &'static str {
+    match s {
+        BatchStatus::Succeeded => "成功",
+        BatchStatus::Partial => "部分完成",
+        BatchStatus::Unchanged => "無變化",
+        BatchStatus::Refused => "被拒",
+        BatchStatus::Failed => "失敗",
+        BatchStatus::Skipped => "略過",
+    }
+}
+
+/// `--plan`：exit 0。執行：有 failed 用錯誤碼；否則有 refused／partial 用 `EXIT_REFUSED`；否則 0。
+fn batch(
+    svc: &Service,
+    kind: BatchKind,
+    plan: bool,
+    allow_dirty: bool,
+    repos: &[PathBuf],
+) -> Res<Out> {
+    if plan {
+        let p = svc.batch_plan(kind, repos, allow_dirty)?;
+        let lines: Vec<String> = p
+            .items
+            .iter()
+            .map(|i| match &i.action {
+                PlanAction::Run => format!("  將執行：{}", i.repo.display()),
+                PlanAction::Skip(r) => format!("  略過：{}（{r}）", i.repo.display()),
+            })
+            .collect();
+        let run = p
+            .items
+            .iter()
+            .filter(|i| i.action == PlanAction::Run)
+            .count();
+        let text = format!(
+            "批次計畫（僅預告，實際結果以執行為準）：將執行 {run} 個、略過 {} 個\n{}",
+            p.items.len() - run,
+            lines.join("\n")
+        );
+        let json = serde_json::to_value(BatchPlanDto::from(p))
+            .map_err(|e| ServiceError::Failed(e.to_string()))?;
+        return Ok(Out::ok(json!({ "plan": json }), text));
+    }
+    let r = svc.batch_run(kind, repos, allow_dirty, &mut |_| {})?;
+    batch_result_out(r)
+}
+
+/// 批次（含輪替）執行結果的文字、JSON 與 exit code。
+fn batch_result_out(r: BatchResult) -> Res<Out> {
+    let code = if r.items.iter().any(|i| i.status == BatchStatus::Failed) {
+        EXIT_ERROR
+    } else if r
+        .items
+        .iter()
+        .any(|i| matches!(i.status, BatchStatus::Refused | BatchStatus::Partial))
+    {
+        EXIT_REFUSED
+    } else {
+        EXIT_OK
+    };
+    let lines: Vec<String> = r
+        .items
+        .iter()
+        .map(|i| {
+            let detail = match &i.outcome {
+                BatchOutcome::Push(p) => push_out(p.outcome.clone()).text,
+                BatchOutcome::Pull(p) => pull_out(p.outcome.clone()).text,
+                BatchOutcome::Fetch(f) => format!(
+                    "已取得：{}（套用 {} 個物件）",
+                    f.published.as_deref().unwrap_or("尚未發布"),
+                    f.applied
+                ),
+                BatchOutcome::NoRotationNeeded => "不需輪替".to_string(),
+                BatchOutcome::Error(m) => format!("錯誤：{m}"),
+            };
+            format!(
+                "  [{}] {}：{detail}",
+                batch_status_text(i.status),
+                i.repo.display()
+            )
+        })
+        .collect();
+    let summary = if r.all_ok {
+        "全部完成".to_string()
+    } else {
+        "未全部完成（有部分完成、被拒或失敗的專案）".to_string()
+    };
+    let text = format!("批次結果：{summary}\n{}", lines.join("\n"));
+    let json = serde_json::to_value(BatchResultDto::from(r))
+        .map_err(|e| ServiceError::Failed(e.to_string()))?;
+    Ok(Out { code, json, text })
+}
+
+fn service_error(e: ServiceError) -> Out {
+    match e {
+        ServiceError::Busy => {
+            let m = e.to_string();
+            Out {
+                code: EXIT_BUSY,
+                json: json!({"error": m}),
+                text: m,
+            }
+        }
+        ServiceError::Failed(m) => Out {
+            code: EXIT_ERROR,
+            json: json!({"error": m}),
+            text: format!("錯誤：{m}"),
+        },
+        ServiceError::NotRecipient => {
+            let m = e.to_string();
+            Out {
+                code: EXIT_ERROR,
+                json: json!({"error": m, "not_recipient": true}),
+                text: format!("錯誤：{m}"),
+            }
+        }
+        // S09：安全拒絕（未發布、未改任何狀態），與其他拒絕相同用 EXIT_REFUSED
+        ServiceError::StorageNotPrivate(_) => {
+            let m = e.to_string();
+            Out {
+                code: EXIT_REFUSED,
+                json: json!({"error": m, "storage_not_private": true}),
+                text: format!(
+                    "{m}
+{STORAGE_FIX_HINT}"
+                ),
+            }
+        }
+    }
+}
+
+/// 保管庫未確認為 Private 時的處理方式。
+const STORAGE_FIX_HINT: &str = "處理方式：確認保管庫是 GitHub Private repository、本機可連上 api.github.com，且 Git 認證可存取該 repository；之後以 amagi-sync storage check 確認為 private 再重試";
 
 fn push_out(o: PushOutcome) -> Out {
     let (code, text) = match &o {
@@ -391,6 +603,18 @@ fn push_out(o: PushOutcome) -> Out {
         PushOutcome::RefusedUnrelated => (EXIT_REFUSED, "本機與已發布版本沒有共同歷史，拒絕發布".into()),
         PushOutcome::RefusedUnborn => (EXIT_REFUSED, "選定分支尚未有任何 commit".into()),
         PushOutcome::GaveUp { .. } => (EXIT_REFUSED, "保管庫持續被其他發布搶先，已停止重試；請稍後再試".into()),
+        PushOutcome::RefusedTagConflict => (
+            EXIT_REFUSED,
+            "本機 tag 與已發布的同名 tag 不同；已發布的 tag 不可移動，未發布".into(),
+        ),
+        PushOutcome::RefusedTagUnpublishable => (
+            EXIT_REFUSED,
+            "tag 指向的 commit 不在已發布分支的歷史內，未發布；請先發布含該 commit 的分支".into(),
+        ),
+        PushOutcome::RefusedCheckpointBlocked(refs) => (
+            EXIT_REFUSED,
+            format!("需要發布完整 checkpoint，但下列 ref 在本機不是最新或領先：{}；請先 Pull", refs.join("、")),
+        ),
     };
     Out {
         code,
@@ -416,6 +640,15 @@ fn pull_out(o: PullOutcome) -> Out {
             EXIT_REFUSED,
             "目前不在選定分支，未變更工作區；已更新 refs/remotes/amagi".into(),
         ),
+        PullOutcome::RefusedCheckedOutElsewhere => (
+            EXIT_REFUSED,
+            "分支被其他 worktree checkout，未更新；已更新 refs/remotes/amagi".into(),
+        ),
+        PullOutcome::RefsUpdated(refs) => (EXIT_OK, format!("已更新：{}", refs.join("、"))),
+        PullOutcome::PartiallyRefused(refs) => (
+            EXIT_REFUSED,
+            format!("部分 ref 未更新或需要處理：{}；其餘已處理", refs.join("、")),
+        ),
     };
     Out {
         code,
@@ -424,89 +657,141 @@ fn pull_out(o: PullOutcome) -> Out {
     }
 }
 
+/// 單分支時文字與 JSON 的 `outcome` 皆與 M1 相同；另加 `refs` 逐 ref 明細（多 ref 時文字也逐項列出）。
+fn push_report_out(r: PushReport) -> Out {
+    let mut out = push_out(r.outcome);
+    if r.refs.len() > 1 {
+        let lines: Vec<String> = r
+            .refs
+            .iter()
+            .map(|x| format!("  {}：{}", x.name, push_ref_text(&x.result)))
+            .collect();
+        out.text = format!("{}\n{}", out.text, lines.join("\n"));
+    }
+    out.json["refs"] = Value::Array(
+        r.refs
+            .into_iter()
+            .map(|x| serde_json::to_value(RefPushDto::from(x)).unwrap_or(Value::Null))
+            .collect(),
+    );
+    out
+}
+
+fn pull_report_out(r: PullReport) -> Out {
+    let mut out = pull_out(r.outcome);
+    if r.refs.len() > 1 {
+        let lines: Vec<String> = r
+            .refs
+            .iter()
+            .map(|x| format!("  {}：{}", x.name, pull_ref_text(&x.result)))
+            .collect();
+        out.text = format!("{}\n{}", out.text, lines.join("\n"));
+    }
+    out.json["refs"] = Value::Array(
+        r.refs
+            .into_iter()
+            .map(|x| serde_json::to_value(RefPullDto::from(x)).unwrap_or(Value::Null))
+            .collect(),
+    );
+    out
+}
+
+fn push_ref_text(r: &RefPushResult) -> String {
+    match r {
+        RefPushResult::Published { from: Some(f), to } => format!("已發布 {f} → {to}"),
+        RefPushResult::Published { from: None, to } => format!("已發布 {to}（新）"),
+        RefPushResult::UpToDate => "已是最新".into(),
+        RefPushResult::NotPresent => "本機沒有，略過".into(),
+        RefPushResult::MissingLocal => "已發布但本機沒有，可 Pull 建立".into(),
+        RefPushResult::Behind(n) => format!("落後 {n} 個 commit，略過（請先 Pull）"),
+        RefPushResult::Diverged(a, b) => format!("分歧（本機多 {a}、遠端多 {b}），略過"),
+        RefPushResult::Unrelated => "與已發布版本沒有共同歷史，略過".into(),
+        RefPushResult::TagConflict { local, published } => {
+            format!("tag 與已發布值不同（本機 {local}、已發布 {published}），不發布")
+        }
+        RefPushResult::TagNotInPublishedHistory => {
+            "tag 指向的 commit 不在已發布分支歷史內，不發布".into()
+        }
+        RefPushResult::CheckpointBlocked(v) => {
+            format!("需要完整 checkpoint，被 {} 擋住", v.join("、"))
+        }
+    }
+}
+
+fn pull_ref_text(r: &RefPullResult) -> String {
+    match r {
+        RefPullResult::Created(t) => format!("已建立於 {t}"),
+        RefPullResult::UpToDate => "已是最新".into(),
+        RefPullResult::FastForwarded { from, to } => format!("已 fast-forward：{from} → {to}"),
+        RefPullResult::LocalAhead(n) => format!("本機領先 {n} 個 commit"),
+        RefPullResult::Diverged(a, b) => format!("分歧（本機多 {a}、遠端多 {b}），未變更"),
+        RefPullResult::Unrelated => "沒有共同歷史，未變更".into(),
+        RefPullResult::RefusedDirty => "工作區有未提交變更，未變更".into(),
+        RefPullResult::CheckedOutElsewhere => {
+            "被 checkout（其他 worktree，或同步期間本工作區切到此分支），未變更".into()
+        }
+        RefPullResult::AdvancedWorktreeStale { from, to } => format!(
+            "分支已前進（{from} → {to}），但同步期間它被 checkout，該工作區未同步：請確認該工作區沒有未提交變更後，在其中執行 git reset --hard 或重新 checkout 該分支"
+        ),
+        RefPullResult::TagConflict { local, published } => {
+            format!("本機 tag 與已發布值不同（本機 {local}、已發布 {published}），不覆寫")
+        }
+    }
+}
+
 // ───────────── init／device／storage／project ─────────────
 
-fn init(home: &Home, git: Option<PathBuf>) -> Res<Out> {
-    std::fs::create_dir_all(&home.dir).map_err(|e| e.to_string())?;
-    let _lock = home.lock()?;
-    if home.config_path().exists() {
-        return Err("此資料目錄已初始化；不會覆蓋既有設定與金鑰".into());
-    }
-    let exe = match git {
-        Some(p) => GitExe::at(p),
-        None => GitExe::discover(),
-    }
-    .map_err(|e| e.to_string())?;
-    for d in [home.tmp(), home.no_hooks(), home.dir.join("mirrors")] {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    let public = home.keys().init_device().map_err(|e| e.to_string())?;
-    Journal::open(&home.db()).map_err(|e| e.to_string())?;
-    home.save_config(&Config {
-        git_path: exe.path().to_path_buf(),
-        storage_id: None,
-    })?;
+fn init(svc: &Service, git: Option<PathBuf>) -> Res<Out> {
+    let i = svc.init(git)?;
     Ok(Out::ok(
         json!({
-            "device_id": public.device_id,
-            "fingerprint": public.fingerprint(),
-            "git_path": exe.path(),
-            "git_version": exe.version().to_string(),
-            "data_dir": home.dir,
+            "device_id": i.device_id,
+            "fingerprint": i.fingerprint,
+            "git_path": i.git_path,
+            "git_version": i.git_version,
+            "data_dir": i.data_dir,
         }),
         format!(
             "已初始化。\n裝置 ID：{}\n指紋：{}\nGit：{}（{}）— 請確認這是您信任的 Git\n資料目錄：{}",
-            public.device_id,
-            public.fingerprint(),
-            exe.path().display(),
-            exe.version(),
-            home.dir.display()
+            i.device_id,
+            i.fingerprint,
+            i.git_path.display(),
+            i.git_version,
+            i.data_dir.display()
         ),
     ))
 }
 
-fn device(home: &Home, cmd: DeviceCmd) -> Res<Out> {
-    let ks = home.keys();
+fn device(svc: &Service, cmd: DeviceCmd) -> Res<Out> {
     match cmd {
         DeviceCmd::Show => {
-            let p = ks.load_device().map_err(|e| e.to_string())?.public();
+            let p = svc.device_public()?;
             Ok(Out::ok(
                 json!({"device_id": p.device_id, "fingerprint": p.fingerprint()}),
                 format!("裝置 ID：{}\n指紋：{}", p.device_id, p.fingerprint()),
             ))
         }
         DeviceCmd::Export => {
-            let p = ks.load_device().map_err(|e| e.to_string())?.public();
-            let v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+            let p = svc.device_public()?;
+            let v = serde_json::to_value(&p).map_err(|e| ServiceError::Failed(e.to_string()))?;
             Ok(Out::ok(v.clone(), v.to_string()))
         }
         DeviceCmd::Add { file, fingerprint } => {
-            let _lock = home.lock()?;
-            let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-            let p: DevicePublic =
-                serde_json::from_slice(&bytes).map_err(|e| format!("裝置檔格式錯誤：{e}"))?;
-            ks.add_device(&p, &fingerprint).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(&file).map_err(|e| ServiceError::Failed(e.to_string()))?;
+            let id = svc.device_add(&bytes, &fingerprint)?;
             Ok(Out::ok(
-                json!({"added": p.device_id}),
-                format!(
-                    "已加入可信裝置 {}。下次 Push 會發布新的完整 checkpoint",
-                    p.device_id
-                ),
+                json!({"added": id}),
+                format!("已加入可信裝置 {id}。下次 Push 會發布新的完整 checkpoint\n提示：請執行 amagi-sync device rotate 輪替所有專案"),
             ))
         }
         DeviceCmd::List => {
-            let me = ks.load_device().map_err(|e| e.to_string())?;
-            let t = ks.load_trust().map_err(|e| e.to_string())?;
-            let row = |d: &DevicePublic, role: &str| {
-                json!({"device_id": d.device_id, "fingerprint": d.fingerprint(), "role": role,
-                       "this_device": d.device_id == me.device_id()})
-            };
-            let items: Vec<Value> = t
-                .devices
+            let items: Vec<Value> = svc
+                .device_list()?
                 .iter()
-                .map(|d| row(d, "device"))
-                .chain(t.recovery.iter().map(|d| row(d, "recovery")))
-                .chain(t.revoked.iter().map(|d| row(d, "revoked")))
+                .map(|d| {
+                    json!({"device_id": d.device_id, "fingerprint": d.fingerprint,
+                           "role": d.role.as_str(), "this_device": d.this_device})
+                })
                 .collect();
             let text = items
                 .iter()
@@ -528,59 +813,214 @@ fn device(home: &Home, cmd: DeviceCmd) -> Res<Out> {
             Ok(Out::ok(json!({"devices": items}), text))
         }
         DeviceCmd::Revoke { device_id } => {
-            let _lock = home.lock()?;
-            ks.revoke_device(&device_id).map_err(|e| e.to_string())?;
+            svc.device_revoke(&device_id)?;
             Ok(Out::ok(
                 json!({"revoked": device_id}),
-                "已撤銷。之後的發布不再加密給該裝置；撤銷前已取得的舊資料無法追回",
+                "已撤銷。之後的發布不再加密給該裝置；撤銷前已取得的舊資料無法追回\n提示：請執行 amagi-sync device rotate 輪替所有專案（未輪替前狀態會持續顯示待輪替）",
             ))
         }
         DeviceCmd::RecoveryKey { show_secret } => {
             if !show_secret {
-                return Err("復原金鑰的祕密只會顯示一次；確認要顯示請加 --show-secret".into());
+                return Err(ServiceError::Failed(
+                    "復原金鑰的祕密只會顯示一次；確認要顯示請加 --show-secret".into(),
+                ));
             }
-            let _lock = home.lock()?;
-            let (p, secret) = ks.create_recovery_key().map_err(|e| e.to_string())?;
+            let k = svc.create_recovery_key()?;
             Ok(Out::ok(
-                json!({"recovery_id": p.device_id, "fingerprint": p.fingerprint(), "secret": secret.as_str()}),
+                json!({"recovery_id": k.recovery_id, "fingerprint": k.fingerprint, "secret": k.secret.as_str()}),
                 format!(
                     "請離線保存下列祕密（不會再次顯示，也未寫入本機）：\n{}\n復原金鑰 ID：{}",
-                    secret.as_str(),
-                    p.device_id
+                    k.secret.as_str(),
+                    k.recovery_id
                 ),
             ))
+        }
+        DeviceCmd::Rotate {
+            plan,
+            allow_dirty,
+            repo,
+        } => rotate(svc, plan, allow_dirty, &repo),
+        DeviceCmd::TrustExport { out } => trust_export(svc, &out),
+        DeviceCmd::TrustImport { file, fingerprint } => {
+            let bytes = std::fs::read(&file).map_err(|e| ServiceError::Failed(e.to_string()))?;
+            let t = svc.trust_import(&bytes, fingerprint.as_deref())?;
+            let mut text = format!(
+                "已匯入信任清單（簽署裝置 {}，指紋 {}）\n可信裝置 {} 個、復原金鑰 {} 個、已撤銷 {} 個；寫入錨點 {} 個",
+                t.signer_device_id, t.signer_fingerprint, t.devices, t.recovery, t.revoked, t.anchors_written
+            );
+            if !t.added.is_empty() {
+                text.push_str(&format!("\n新加入：{}", t.added.join("、")));
+            }
+            if !t.newly_revoked.is_empty() {
+                text.push_str(&format!(
+                    "\n清單列為已撤銷，本機改為撤銷：{}",
+                    t.newly_revoked.join("、")
+                ));
+            }
+            if !t.kept_revoked.is_empty() {
+                text.push_str(&format!(
+                    "\n下列裝置在本機已撤銷，維持撤銷：{}",
+                    t.kept_revoked.join("、")
+                ));
+            }
+            text.push_str(
+                "\n（匯入只會新增成員與撤銷；清單未列出的本機成員不會被移除，移除須明確撤銷）",
+            );
+            if let Some(u) = &t.storage_url_set {
+                text.push_str(&format!("\n已設定保管庫：{u}"));
+            }
+            let json = serde_json::to_value(TrustImportedDto::from(t))
+                .map_err(|e| ServiceError::Failed(e.to_string()))?;
+            Ok(Out::ok(json, text))
         }
     }
 }
 
-fn storage(home: &Home, cmd: StorageCmd) -> Res<Out> {
+// ───────────── 裝置生命週期（D20） ─────────────
+
+/// `--plan`：exit 0。執行：同批次（有 failed 用錯誤碼；有 refused／partial 用 `EXIT_REFUSED`；否則 0）。
+fn rotate(svc: &Service, plan: bool, allow_dirty: bool, repos: &[PathBuf]) -> Res<Out> {
+    if !plan {
+        let r = svc.rotate(repos, allow_dirty, &mut |_| {})?;
+        return batch_result_out(r);
+    }
+    let items = svc.rotation_overview(repos)?;
+    let needed = items
+        .iter()
+        .filter(|i| matches!(i.state, RotationState::Needed(_)))
+        .count();
+    let lines: Vec<String> = items
+        .iter()
+        .map(|i| {
+            let repo = i.repo.display();
+            match &i.state {
+                RotationState::Needed(r) => {
+                    let mut line = format!(
+                        "  待輪替：{repo}（{}）",
+                        rotation_text(&r.extra, &r.missing)
+                    );
+                    if !i.publishes_local.is_empty() {
+                        line.push_str(&format!(
+                            "；將一併發布本機領先的 {}",
+                            i.publishes_local.join("、")
+                        ));
+                    }
+                    if !i.blocked.is_empty() {
+                        line.push_str(&format!(
+                            "；受阻：{} 在本機不是最新或領先，無法在本機輪替（請先 Pull）",
+                            i.blocked.join("、")
+                        ));
+                    }
+                    line
+                }
+                RotationState::NotNeeded => format!("  不需輪替：{repo}"),
+                RotationState::Unpublished => format!("  尚未發布：{repo}"),
+                RotationState::Error(m) => format!("  無法取得狀態：{repo}（{m}）"),
+            }
+        })
+        .collect();
+    let text = format!(
+        "輪替計畫（僅預告，實際結果以執行為準）：待輪替 {needed} 個\n{}",
+        lines.join("\n")
+    );
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|i| serde_json::to_value(RotationItemDto::from(i)).unwrap_or(Value::Null))
+        .collect();
+    Ok(Out::ok(json!({ "rotation_plan": items }), text))
+}
+
+/// 匯出信任清單檔；目標檔已存在即拒絕（不覆蓋）。
+fn trust_export(svc: &Service, out: &std::path::Path) -> Res<Out> {
+    if out.exists() {
+        return Err(ServiceError::Failed(format!(
+            "目標檔已存在，不覆蓋：{}",
+            out.display()
+        )));
+    }
+    let e = svc.trust_export()?;
+    std::fs::write(out, &e.bytes).map_err(|err| ServiceError::Failed(err.to_string()))?;
+    let mut text = format!(
+        "已匯出信任清單檔：{}（{} 個專案錨點；只含公開資訊，不含任何祕密）\n注意：匯出不連網，無法得知是否有專案待輪替；建議先執行 amagi-sync device rotate 再匯出",
+        out.display(),
+        e.projects
+    );
+    if !e.skipped_projects.is_empty() {
+        text.push_str(&format!(
+            "\n下列專案本機尚無信任點，未列入錨點：{}",
+            e.skipped_projects.join("、")
+        ));
+    }
+    let mut json = serde_json::to_value(TrustExportDto::from(&e))
+        .map_err(|err| ServiceError::Failed(err.to_string()))?;
+    json["out"] = json!(out.display().to_string());
+    Ok(Out::ok(json, text))
+}
+
+fn revoked(svc: &Service, cmd: RevokedCmd) -> Res<Out> {
+    match cmd {
+        RevokedCmd::Inspect { repo } => {
+            let r = svc.revoked_inspect(&repo)?;
+            let lines: Vec<String> = r
+                .versions
+                .iter()
+                .map(|v| {
+                    format!(
+                        "  第 {} 代 {} 簽署裝置 {}{}{}",
+                        v.generation,
+                        v.digest,
+                        v.signer,
+                        if v.signer_revoked {
+                            "（已撤銷）"
+                        } else {
+                            ""
+                        },
+                        if v.accepted { "（已接受）" } else { "" }
+                    )
+                })
+                .collect();
+            let refs: Vec<String> = r
+                .latest_refs
+                .iter()
+                .map(|(k, v)| format!("  {k} → {v}"))
+                .collect();
+            let text = format!(
+                "信任點：第 {} 代 {}\n其後 {} 個版本，其中 {} 個由已撤銷裝置簽署：\n{}\n最新版本的 ref：\n{}\n（未改變任何狀態；確認後可執行 amagi-sync revoked accept <repo> --digest <完整 digest>）",
+                r.trusted_generation,
+                r.trusted_digest,
+                r.versions.len(),
+                r.revoked_count,
+                lines.join("\n"),
+                refs.join("\n")
+            );
+            let json = serde_json::to_value(RevokedInspectionDto::from(r))
+                .map_err(|e| ServiceError::Failed(e.to_string()))?;
+            Ok(Out::ok(json, text))
+        }
+        RevokedCmd::Accept { repo, digest } => {
+            let a = svc.revoked_accept(&repo, &digest)?;
+            let text = format!(
+                "已接受至第 {} 代（digest {}；共 {} 代），已記入操作紀錄。其後由已撤銷裝置簽署的版本仍會被拒絕；請照常執行 fetch／pull",
+                a.generation, a.digest, a.versions
+            );
+            let json = serde_json::to_value(AcceptedRevokedDto::from(a))
+                .map_err(|e| ServiceError::Failed(e.to_string()))?;
+            Ok(Out::ok(json, text))
+        }
+    }
+}
+
+fn storage(svc: &Service, cmd: StorageCmd) -> Res<Out> {
     match cmd {
         StorageCmd::Add { url } => {
-            validate_remote_url(&url).map_err(|e| e.to_string())?;
-            let _lock = home.lock()?;
-            let mut cfg = home.load_config()?;
-            if cfg.storage_id.is_some() {
-                return Err("M1 每台裝置只支援一個保管庫，已設定".into());
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            let j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-            j.add_storage(&id, &url, &home.mirror(&id))
-                .map_err(|e| e.to_string())?;
-            cfg.storage_id = Some(id.clone());
-            home.save_config(&cfg)?;
+            let id = svc.storage_add(&url)?;
             Ok(Out::ok(
                 json!({"storage_id": id, "url": url}),
                 format!("已設定保管庫：{url}"),
             ))
         }
         StorageCmd::Info => {
-            let cfg = home.load_config()?;
-            let id = cfg.storage_id.ok_or("尚未設定保管庫")?;
-            let j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-            let row = j
-                .storage(&id)
-                .map_err(|e| e.to_string())?
-                .ok_or("保管庫資料遺失")?;
+            let row = svc.storage_info()?;
             Ok(Out::ok(
                 json!({"storage_id": row.storage_id, "url": row.url, "mirror": row.mirror_path,
                        "last_verified_head": row.last_verified_head}),
@@ -592,44 +1032,84 @@ fn storage(home: &Home, cmd: StorageCmd) -> Res<Out> {
                 ),
             ))
         }
+        StorageCmd::Check => {
+            let row = svc.storage_info()?;
+            let v = svc.storage_visibility()?;
+            let allowed = v.allows_publish();
+            let shown = match &v {
+                StorageVisibility::Local => "本機路徑（不適用 Private 驗證，允許發布）".to_string(),
+                StorageVisibility::Private => "Private（允許發布）".to_string(),
+                StorageVisibility::Public => {
+                    format!("公開（禁止發布）：{}", v.block_reason().unwrap_or_default())
+                }
+                StorageVisibility::Unconfirmed(r) => format!("無法確認（禁止發布）：{r}"),
+            };
+            let mut text = format!(
+                "保管庫：{}
+可見性：{shown}",
+                row.url
+            );
+            if !allowed {
+                text.push_str(&format!(
+                    "
+{STORAGE_FIX_HINT}"
+                ));
+            }
+            let vis = serde_json::to_value(StorageVisibilityDto::from(v))
+                .map_err(|e| ServiceError::Failed(e.to_string()))?;
+            Ok(Out {
+                code: if allowed { EXIT_OK } else { EXIT_REFUSED },
+                json: json!({"url": row.url, "visibility": vis, "publish_allowed": allowed}),
+                text,
+            })
+        }
     }
 }
 
-fn project(home: &Home, cmd: ProjectCmd) -> Res<Out> {
+fn project(svc: &Service, cmd: ProjectCmd) -> Res<Out> {
     match cmd {
         ProjectCmd::Add {
             repo,
             branch,
+            tag,
             project_id,
         } => {
-            let _lock = home.lock()?;
-            let cfg = home.load_config()?;
-            let sid = cfg.storage_id.ok_or("尚未設定保管庫")?;
-            let repo = normalize(&repo)?;
-            let id = project_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let mut j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-            j.add_project(&id, &sid, &repo, &[branch.as_str()])
-                .map_err(|e| e.to_string())?;
+            let p = svc.project_add_refs(&repo, &branch, &tag, project_id)?;
+            let id = &p.project_id;
+            let tags = if p.tags.is_empty() {
+                String::new()
+            } else {
+                format!("\ntag：{}", p.tags.join(","))
+            };
             Ok(Out::ok(
-                json!({"project_id": id, "repo": repo, "branch": branch}),
+                json!({"project_id": id, "repo": p.repo, "branch": p.branch,
+                       "branches": p.branches, "tags": p.tags}),
                 format!(
-                    "已登記專案 {id}\n路徑：{}\n分支：{branch}\n另一台裝置請以 --project-id {id} 登記同一專案",
-                    repo.display()
+                    "已登記專案 {id}\n路徑：{}\n分支：{}{tags}\n另一台裝置請以 --project-id {id} 登記同一專案",
+                    p.repo.display(),
+                    p.branches.join(",")
                 ),
             ))
         }
         ProjectCmd::List => {
-            let j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-            let ps = j.projects().map_err(|e| e.to_string())?;
+            let ps = svc.projects()?;
             let items: Vec<Value> = ps
                 .iter()
-                .map(|p| json!({"project_id": p.project_id, "repo": p.repo_path, "branches": p.branches}))
+                .map(|p| {
+                    json!({"project_id": p.project_id, "repo": p.repo_path,
+                           "branches": p.branches, "tags": p.tags})
+                })
                 .collect();
             let text = ps
                 .iter()
                 .map(|p| {
+                    let tags = if p.tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" tag[{}]", p.tags.join(","))
+                    };
                     format!(
-                        "{} {} [{}]",
+                        "{} {} [{}]{tags}",
                         p.project_id,
                         p.repo_path,
                         p.branches.join(",")
@@ -639,94 +1119,40 @@ fn project(home: &Home, cmd: ProjectCmd) -> Res<Out> {
                 .join("\n");
             Ok(Out::ok(json!({"projects": items}), text))
         }
+        ProjectCmd::Allow {
+            repo,
+            add_branch,
+            remove_branch,
+            add_tag,
+            remove_tag,
+        } => {
+            let p = svc.allowlist_edit(
+                &repo,
+                &AllowlistEdit {
+                    add_branches: add_branch,
+                    remove_branches: remove_branch,
+                    add_tags: add_tag,
+                    remove_tags: remove_tag,
+                },
+            )?;
+            Ok(Out::ok(
+                json!({"project_id": p.project_id, "branches": p.branches, "tags": p.tags}),
+                format!(
+                    "已更新 allowlist\n分支：{}\ntag：{}\n注意：移除已發布的 ref 後，取得新版本時會因含 allowlist 以外的 ref 而停止",
+                    p.branches.join(","),
+                    if p.tags.is_empty() {
+                        "（無）".to_string()
+                    } else {
+                        p.tags.join(",")
+                    }
+                ),
+            ))
+        }
     }
 }
 
-// ───────────── 同步指令 ─────────────
-
-fn engine_parts(home: &Home) -> Res<(Config, GitStorage, amagi_crypto::DeviceSecret, TrustSet)> {
-    let cfg = home.load_config()?;
-    let sid = cfg.storage_id.clone().ok_or("尚未設定保管庫")?;
-    let j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-    let row = j
-        .storage(&sid)
-        .map_err(|e| e.to_string())?
-        .ok_or("保管庫資料遺失")?;
-    let storage = GitStorage::open(home.git(&cfg)?, Path::new(&row.mirror_path), &row.url)
-        .map_err(|e| e.to_string())?;
-    let ks = home.keys();
-    let device = ks.load_device().map_err(|e| e.to_string())?;
-    let t = ks.load_trust().map_err(|e| e.to_string())?;
-    let trust = TrustSet::full(t.devices, t.recovery, t.revoked).map_err(sync_err)?;
-    Ok((cfg, storage, device, trust))
-}
-
-fn engine_config(home: &Home) -> EngineConfig {
-    EngineConfig {
-        tmp_dir: home.tmp(),
-        no_hooks_dir: home.no_hooks(),
-        run_user_hooks: false,
-        max_bundle_bytes: DEFAULT_MAX_BUNDLE_BYTES,
-    }
-}
-
-fn with_engine(
-    home: &Home,
-    repo: &Path,
-    f: impl FnOnce(&mut Engine<'_, GitStorage>) -> Res<Out>,
-) -> Res<Out> {
-    let _lock = home.lock()?;
-    let repo = normalize(repo)?;
-    let (cfg, storage, device, trust) = engine_parts(home)?;
-    let mut j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-    let project = j
-        .project_by_path(&repo)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("此路徑尚未登記為專案：{}", repo.display()))?;
-    let ecfg = engine_config(home);
-    let git = home.git(&cfg)?;
-    let mut e = Engine::new(
-        &storage,
-        &mut j,
-        &device,
-        &trust,
-        &ecfg,
-        &project.project_id,
-        git,
-    )
-    .map_err(sync_err)?;
-    f(&mut e)
-}
-
-fn restore(home: &Home, project_id: &str, repo: &Path, branch: &str) -> Res<Out> {
-    let lock = home.lock()?;
-    let repo = normalize(repo)?;
-    let (cfg, storage, device, trust) = engine_parts(home)?;
-    let sid = cfg.storage_id.clone().ok_or("尚未設定保管庫")?;
-    let mut j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-    if j.project(project_id).map_err(|e| e.to_string())?.is_none() {
-        j.add_project(project_id, &sid, &repo, &[branch])
-            .map_err(|e| e.to_string())?;
-    }
-    let ecfg = engine_config(home);
-    cleanup_temp(&ecfg.tmp_dir).map_err(sync_err)?;
-    let git = home.git(&cfg)?;
-    let mut e =
-        Engine::new(&storage, &mut j, &device, &trust, &ecfg, project_id, git).map_err(sync_err)?;
-    let o = e.restore_new().map_err(sync_err)?;
-    drop(e);
-    drop(lock);
-    Ok(pull_out(o))
-}
-
-fn history(home: &Home, repo: &Path) -> Res<Out> {
-    let repo = normalize(repo)?;
-    let j = Journal::open(&home.db()).map_err(|e| e.to_string())?;
-    let p = j
-        .project_by_path(&repo)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("此路徑尚未登記為專案：{}", repo.display()))?;
-    let ops = j.history(&p.project_id).map_err(|e| e.to_string())?;
+fn history(svc: &Service, repo: &std::path::Path) -> Res<Out> {
+    let ops = svc.history(repo)?;
     let items: Vec<Value> = ops
         .iter()
         .map(|o| {
@@ -752,4 +1178,16 @@ fn history(home: &Home, repo: &Path) -> Res<Out> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Out::ok(json!({"history": items}), text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_utc;
+
+    #[test]
+    fn t08_confirmed_at_is_formatted_as_utc() {
+        assert_eq!(fmt_utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(fmt_utc(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(fmt_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
+    }
 }

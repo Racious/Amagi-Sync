@@ -39,11 +39,12 @@ fn setup(tmp: &Path) -> Journal {
 fn schema_is_created_once_and_reopens() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("amagi.db");
+    // D18：user_version 由 1 升為 2（新增 tag allowlist 表）；D19：再升為 3（已發布狀態快取）；D20：再升為 4
     let j = Journal::open(&path).unwrap();
-    assert_eq!(j.schema_version().unwrap(), 1);
+    assert_eq!(j.schema_version().unwrap(), 4);
     drop(j);
     let j = Journal::open(&path).unwrap();
-    assert_eq!(j.schema_version().unwrap(), 1);
+    assert_eq!(j.schema_version().unwrap(), 4);
 }
 
 #[test]
@@ -309,4 +310,398 @@ fn op_detail_scp_query_token_is_redacted() {
         )
         .is_err());
     assert_eq!(j2.storage(S1).unwrap(), None);
+}
+
+// ───────────── G07：allowlist（分支＋tag）、schema v2 ─────────────
+
+/// 第 1 版 schema（照抄 v1 的建表語句），用來驗證 v1→v2 升級。
+const SCHEMA_V1_COPY: &str = r#"
+CREATE TABLE storages(storage_id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, mirror_path TEXT NOT NULL UNIQUE,
+  last_verified_head TEXT, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE projects(project_id TEXT PRIMARY KEY, storage_id TEXT NOT NULL REFERENCES storages(storage_id),
+  repo_path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE project_branches(project_id TEXT NOT NULL REFERENCES projects(project_id), branch TEXT NOT NULL,
+  PRIMARY KEY(project_id, branch)) STRICT;
+CREATE TABLE trust_state(project_id TEXT PRIMARY KEY REFERENCES projects(project_id),
+  generation INTEGER NOT NULL CHECK(generation >= 1), manifest_digest TEXT NOT NULL, storage_head TEXT NOT NULL,
+  updated_at INTEGER NOT NULL) STRICT;
+CREATE TABLE operations(operation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id),
+  kind TEXT NOT NULL CHECK(kind IN ('push','pull','fetch')),
+  state TEXT NOT NULL CHECK(state IN ('started','publishing','succeeded','failed','unknown')),
+  base_head TEXT, planned_commit TEXT, generation INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER,
+  detail TEXT) STRICT;
+"#;
+
+#[test]
+fn g07_v1_database_upgrades_to_v2_keeping_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("amagi.db");
+    let repo = abs(tmp.path(), "repo1");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(SCHEMA_V1_COPY).unwrap();
+        c.execute(
+            "INSERT INTO storages VALUES(?1,'https://github.com/example/vault.git',?2,?3,1)",
+            rusqlite::params![S1, abs(tmp.path(), "m.git").to_str().unwrap(), sha(7)],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO projects VALUES(?1,?2,?3,1)",
+            rusqlite::params![P1, S1, repo.to_str().unwrap()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO project_branches VALUES(?1,'main')",
+            rusqlite::params![P1],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO trust_state VALUES(?1,4,?2,?3,1)",
+            rusqlite::params![P1, dg(4), sha(7)],
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", 1).unwrap();
+    }
+    let mut j = Journal::open(&path).unwrap();
+    // D19：v1 一路升到目前版本 3（原為 2）；D20：再升為 4
+    assert_eq!(j.schema_version().unwrap(), 4);
+    let p = j.project(P1).unwrap().unwrap();
+    assert_eq!(p.branches, vec!["main".to_string()]);
+    assert!(p.tags.is_empty());
+    assert_eq!(p.repo_path, repo.to_str().unwrap());
+    assert_eq!(j.trust(P1).unwrap().unwrap().generation, 4);
+    assert_eq!(
+        j.storage(S1).unwrap().unwrap().last_verified_head,
+        Some(sha(7))
+    );
+    // 升級後可登記 tag
+    j.add_tag(P1, "v1.0").unwrap();
+    drop(j);
+    let j = Journal::open(&path).unwrap();
+    assert_eq!(
+        j.project(P1).unwrap().unwrap().tags,
+        vec!["v1.0".to_string()]
+    );
+}
+
+#[test]
+fn g07_allowlist_branches_and_tags_add_remove_and_case_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = setup(tmp.path());
+    j.add_project_refs(
+        P2,
+        S1,
+        &abs(tmp.path(), "repo2"),
+        &["main", "dev"],
+        &["v1", "release/2.0"],
+    )
+    .unwrap();
+    let p = j.project(P2).unwrap().unwrap();
+    assert_eq!(p.branches, vec!["dev".to_string(), "main".to_string()]);
+    assert_eq!(p.tags, vec!["release/2.0".to_string(), "v1".to_string()]);
+    // 既有單分支專案沒有 tag
+    assert!(j.project(P1).unwrap().unwrap().tags.is_empty());
+
+    // 名稱只差大小寫：登記時、增加時皆拒絕（Windows 檔案系統不分大小寫）
+    let p3 = "bbbbbbbb-0000-4000-8000-000000000003";
+    assert!(j
+        .add_project_refs(p3, S1, &abs(tmp.path(), "repo3"), &["main", "Main"], &[])
+        .is_err());
+    assert!(j
+        .add_project_refs(p3, S1, &abs(tmp.path(), "repo3"), &["main"], &["v1", "V1"])
+        .is_err());
+    assert_eq!(j.project(p3).unwrap(), None, "失敗的登記不留半筆資料");
+    assert!(j.add_branch(P2, "DEV").is_err());
+    assert!(j.add_tag(P2, "V1").is_err());
+    // 重複、不安全名稱、未登記專案
+    assert!(j.add_branch(P2, "dev").is_err());
+    assert!(j.add_tag(P2, "--evil").is_err());
+    assert!(j.add_tag(P2, "a..b").is_err());
+    assert!(j
+        .add_branch("bbbbbbbb-0000-4000-8000-0000000000ff", "x")
+        .is_err());
+    assert_eq!(j.project(P2).unwrap().unwrap(), p, "被拒的變更不得改動資料");
+
+    // 增刪
+    j.add_branch(P2, "feature/x").unwrap();
+    j.add_tag(P2, "v2").unwrap();
+    j.remove_tag(P2, "v1").unwrap();
+    j.remove_branch(P2, "dev").unwrap();
+    let p = j.project(P2).unwrap().unwrap();
+    assert_eq!(
+        p.branches,
+        vec!["feature/x".to_string(), "main".to_string()]
+    );
+    assert_eq!(p.tags, vec!["release/2.0".to_string(), "v2".to_string()]);
+    // 移除不存在的項目、移除最後一個分支：拒絕
+    assert!(j.remove_tag(P2, "v1").is_err());
+    j.remove_branch(P2, "feature/x").unwrap();
+    assert!(j.remove_branch(P2, "main").is_err(), "至少要保留一個分支");
+    assert_eq!(j.project(P2).unwrap().unwrap().branches, vec!["main"]);
+
+    // 整組替換（新機還原採用 manifest 的 ref 集合）
+    j.set_allowlist(P2, &["main", "dev"], &["v3"]).unwrap();
+    let p = j.project(P2).unwrap().unwrap();
+    assert_eq!(p.branches, vec!["dev".to_string(), "main".to_string()]);
+    assert_eq!(p.tags, vec!["v3".to_string()]);
+    assert!(j.set_allowlist(P2, &[], &["v3"]).is_err());
+    assert!(j.set_allowlist(P2, &["main", "MAIN"], &[]).is_err());
+    assert_eq!(j.project(P2).unwrap().unwrap(), p);
+    // 純檢查函式
+    assert!(validate_allowlist(&["main"], &["v1"]).is_ok());
+    assert!(validate_allowlist(&["a/b", "A/b"], &[]).is_err());
+}
+
+// ───────────── D19：已發布狀態快取（schema v3） ─────────────
+
+fn refs_of(pairs: &[(&str, u8)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(r, n)| (r.to_string(), sha(*n)))
+        .collect()
+}
+
+#[test]
+fn t08_v2_database_upgrades_to_v3_keeping_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("amagi.db");
+    {
+        let mut j = setup(tmp.path());
+        j.add_tag(P1, "v1").unwrap();
+        j.record_trust(P1, 3, &dg(3), &sha(9)).unwrap();
+        j.begin_op(OP1, P1, OpKind::Fetch).unwrap();
+    }
+    // 模擬 v2 資料庫：移除 v3 的表並退回版本號
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "DROP TABLE published_cache_refs; DROP TABLE published_cache; PRAGMA user_version=2;",
+        )
+        .unwrap();
+    }
+    let mut j = Journal::open(&path).unwrap();
+    assert_eq!(j.schema_version().unwrap(), 4);
+    let p = j.project(P1).unwrap().unwrap();
+    assert_eq!(p.branches, vec!["main".to_string()]);
+    assert_eq!(p.tags, vec!["v1".to_string()]);
+    assert_eq!(j.trust(P1).unwrap().unwrap().generation, 3);
+    assert_eq!(j.unfinished_ops().unwrap().len(), 1);
+    // 升級後尚無快取；可寫入
+    assert_eq!(j.published_cache(P1).unwrap(), None);
+    j.record_published(P1, 3, &sha(9), &refs_of(&[("refs/heads/main", 1)]))
+        .unwrap();
+    assert_eq!(j.published_cache(P1).unwrap().unwrap().generation, 3);
+}
+
+#[test]
+fn t08_published_cache_roundtrip_replace_and_guards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("amagi.db");
+    let mut j = setup(tmp.path());
+    // 從未確認過
+    assert_eq!(j.published_cache(P1).unwrap(), None);
+
+    let r1 = refs_of(&[("refs/heads/main", 1), ("refs/tags/v1", 2)]);
+    j.record_published(P1, 1, &sha(9), &r1).unwrap();
+    let c = j.published_cache(P1).unwrap().unwrap();
+    assert_eq!(c.generation, 1);
+    assert_eq!(c.storage_head, sha(9));
+    assert_eq!(c.refs, r1);
+    assert!(c.confirmed_at > 0);
+
+    // 整筆取代（ref 集合縮小時舊 ref 不殘留），且重開後仍在
+    let r2 = refs_of(&[("refs/heads/main", 3)]);
+    j.record_published(P1, 2, &sha(10), &r2).unwrap();
+    drop(j);
+    let mut j = Journal::open(&path).unwrap();
+    let c = j.published_cache(P1).unwrap().unwrap();
+    assert_eq!(
+        (c.generation, c.storage_head.as_str()),
+        (2, sha(10).as_str())
+    );
+    assert_eq!(c.refs, r2);
+
+    // 防呆：generation 倒退、格式錯誤、非 heads／tags 命名空間、未登記專案 → 拒絕且不改資料
+    assert!(matches!(
+        j.record_published(P1, 1, &sha(11), &r2),
+        Err(JournalError::Rollback {
+            trusted: 2,
+            found: 1
+        })
+    ));
+    assert!(j.record_published(P1, 0, &sha(11), &r2).is_err());
+    assert!(j.record_published(P1, 3, "not-a-sha", &r2).is_err());
+    assert!(j
+        .record_published(P1, 3, &sha(11), &refs_of(&[("refs/notes/x", 1)]))
+        .is_err());
+    let mut bad = r2.clone();
+    bad.insert("refs/heads/dev".into(), "zz".into());
+    assert!(j.record_published(P1, 3, &sha(11), &bad).is_err());
+    assert!(j
+        .record_published("bbbbbbbb-0000-4000-8000-0000000000ff", 1, &sha(1), &r2)
+        .is_err());
+    assert_eq!(j.published_cache(P1).unwrap().unwrap(), c);
+    // 其他專案互不影響
+    assert_eq!(j.published_cache(P2).unwrap(), None);
+}
+
+// ───────────── D20：信任錨點、首次信任來源、已接受的已撤銷簽署者版本（schema v4） ─────────────
+
+const DEV1: &str = "dddddddd-0000-4000-8000-000000000001";
+
+fn anchor(pid: &str, g: u64, d: u8) -> TrustAnchor {
+    TrustAnchor {
+        project_id: pid.into(),
+        generation: g,
+        manifest_digest: dg(d),
+        storage_head: sha(d),
+        branches: vec!["main".into(), "dev".into()],
+        tags: vec!["v1".into()],
+        signer_device_id: DEV1.into(),
+    }
+}
+
+#[test]
+fn d20_v3_database_upgrades_to_v4_keeping_data_and_operations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("amagi.db");
+    {
+        let mut j = setup(tmp.path());
+        j.record_trust(P1, 3, &dg(3), &sha(9)).unwrap();
+        j.record_published(P1, 3, &sha(9), &refs_of(&[("refs/heads/main", 1)]))
+            .unwrap();
+        j.begin_op(OP1, P1, OpKind::Push).unwrap();
+        j.finish_op(OP1, OpState::Succeeded, None).unwrap();
+        j.begin_op(OP2, P1, OpKind::Fetch).unwrap();
+    }
+    // 模擬 v3 資料庫：移除 v4 的表、以 v3 的 CHECK 重建 operations（保留資料）、退回版本號
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "DROP TABLE trust_anchor_refs; DROP TABLE trust_anchors; DROP TABLE first_trust;
+             DROP TABLE revoked_acceptances;
+             CREATE TABLE ops_v3(
+               operation_id TEXT PRIMARY KEY,
+               project_id TEXT NOT NULL REFERENCES projects(project_id),
+               kind TEXT NOT NULL CHECK(kind IN ('push','pull','fetch')),
+               state TEXT NOT NULL CHECK(state IN ('started','publishing','succeeded','failed','unknown')),
+               base_head TEXT, planned_commit TEXT, generation INTEGER,
+               started_at INTEGER NOT NULL, finished_at INTEGER, detail TEXT) STRICT;
+             INSERT INTO ops_v3 SELECT * FROM operations ORDER BY rowid;
+             DROP TABLE operations; ALTER TABLE ops_v3 RENAME TO operations;
+             PRAGMA user_version=3;",
+        )
+        .unwrap();
+        // v3 的 CHECK 不接受新種類
+        assert!(c
+            .execute(
+                "INSERT INTO operations(operation_id,project_id,kind,state,started_at) VALUES('x',?1,'accept_revoked','started',1)",
+                rusqlite::params![P1],
+            )
+            .is_err());
+    }
+    let mut j = Journal::open(&path).unwrap();
+    assert_eq!(j.schema_version().unwrap(), 4);
+    assert_eq!(j.trust(P1).unwrap().unwrap().generation, 3);
+    assert_eq!(j.published_cache(P1).unwrap().unwrap().generation, 3);
+    let h = j.history(P1).unwrap();
+    assert_eq!(h.len(), 2);
+    assert_eq!(h.iter().filter(|o| o.kind == OpKind::Push).count(), 1);
+    assert_eq!(j.unfinished_ops().unwrap().len(), 1);
+    // 升級後：錨點、首次信任、接受紀錄皆可讀寫，且新操作種類可寫入
+    assert_eq!(j.anchor(P1).unwrap(), None);
+    assert_eq!(j.first_trust_via_anchor(P1).unwrap(), None);
+    j.record_anchors(&[anchor(P1, 3, 3)]).unwrap();
+    j.accept_revoked(
+        P1,
+        "cccccccc-0000-4000-8000-000000000003",
+        &[(4, dg(4))],
+        "t",
+    )
+    .unwrap();
+    assert_eq!(j.history(P1).unwrap()[0].kind, OpKind::AcceptRevoked);
+}
+
+#[test]
+fn d20_anchor_roundtrip_forward_only_and_unregistered_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = setup(tmp.path());
+    // 專案尚未登記（P2）也可保存錨點
+    assert_eq!(
+        j.record_anchors(&[anchor(P1, 3, 3), anchor(P2, 1, 1)])
+            .unwrap(),
+        2
+    );
+    let a = j.anchor(P2).unwrap().unwrap();
+    assert_eq!(a, {
+        let mut x = anchor(P2, 1, 1);
+        x.branches.sort();
+        x
+    });
+    // 倒退 → Rollback，整批不寫（P2 的前進也不生效）
+    let r = j.record_anchors(&[anchor(P2, 2, 2), anchor(P1, 2, 2)]);
+    assert!(
+        matches!(
+            r,
+            Err(JournalError::Rollback {
+                trusted: 3,
+                found: 2
+            })
+        ),
+        "{r:?}"
+    );
+    assert_eq!(j.anchor(P2).unwrap().unwrap().generation, 1);
+    // 同代不同 digest → Fork
+    assert!(matches!(
+        j.record_anchors(&[anchor(P1, 3, 4)]),
+        Err(JournalError::Fork { generation: 3 })
+    ));
+    // 同代同 digest → 不變；較新 → 前進並取代 allowlist
+    assert_eq!(j.record_anchors(&[anchor(P1, 3, 3)]).unwrap(), 0);
+    let mut newer = anchor(P1, 5, 5);
+    newer.tags = vec![];
+    assert_eq!(j.record_anchors(&[newer]).unwrap(), 1);
+    let a = j.anchor(P1).unwrap().unwrap();
+    assert_eq!((a.generation, a.tags.len()), (5, 0));
+    // 格式不合：同批重複、allowlist 無分支、digest 錯
+    assert!(j
+        .record_anchors(&[anchor(P2, 4, 4), anchor(P2, 5, 5)])
+        .is_err());
+    let mut bad = anchor(P2, 4, 4);
+    bad.branches.clear();
+    assert!(j.record_anchors(&[bad]).is_err());
+    let mut bad = anchor(P2, 4, 4);
+    bad.manifest_digest = "xyz".into();
+    assert!(j.record_anchors(&[bad]).is_err());
+    assert_eq!(j.anchor(P2).unwrap().unwrap().generation, 1);
+}
+
+#[test]
+fn d20_first_trust_origin_and_revoked_acceptances() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = setup(tmp.path());
+    j.record_first_trust(P1, true).unwrap();
+    // 只記第一次
+    j.record_first_trust(P1, false).unwrap();
+    assert_eq!(j.first_trust_via_anchor(P1).unwrap(), Some(true));
+    assert!(!j.is_revoked_accepted(P1, &dg(5)).unwrap());
+    j.accept_revoked(P1, OP1, &[(4, dg(4)), (5, dg(5))], "接受至第 5 代")
+        .unwrap();
+    assert!(j.is_revoked_accepted(P1, &dg(4)).unwrap());
+    assert!(j.is_revoked_accepted(P1, &dg(5)).unwrap());
+    assert!(!j.is_revoked_accepted(P1, &dg(6)).unwrap());
+    assert_eq!(
+        j.revoked_acceptances(P1).unwrap(),
+        vec![(4, dg(4)), (5, dg(5))]
+    );
+    let op = j.operation(OP1).unwrap().unwrap();
+    assert_eq!(
+        (op.kind, op.state, op.generation),
+        (OpKind::AcceptRevoked, OpState::Succeeded, Some(5))
+    );
+    // 未登記專案、空清單、格式錯誤皆拒絕且不寫入
+    assert!(j.accept_revoked(P2, OP2, &[(1, dg(1))], "x").is_err());
+    assert!(j.accept_revoked(P1, OP2, &[], "x").is_err());
+    assert!(j.accept_revoked(P1, OP2, &[(0, dg(1))], "x").is_err());
+    assert!(j.operation(OP2).unwrap().is_none());
 }

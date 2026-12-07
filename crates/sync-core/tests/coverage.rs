@@ -280,15 +280,12 @@ fn g06_tree_edits_and_hostile_filenames_round_trip() {
 fn g07_only_selected_branch_no_tags_no_branch_switch() {
     let (w, a, b) = setup();
 
-    // 一個專案登記兩個分支：M1 明確拒絕（多分支排在 M2）
+    // 一個專案登記兩個分支：M2 起支援（D18；原為 M1 明確拒絕），引擎可建立
     Journal::open(&a.db())
         .unwrap()
         .add_project(P3, S, &a.repo(P3), &["main", "dev"])
         .unwrap();
-    match w.engine_new_err(&a, P3) {
-        SyncError::Unsupported(m) => assert!(m.contains("一個分支"), "{m}"),
-        other => panic!("{other:?}"),
-    }
+    w.run(&a, P3, |_e| ());
 
     // 選定非預設分支 dev：只有 dev 被同步
     let p4 = "44444444-4444-4444-8444-444444444444";
@@ -337,16 +334,21 @@ fn g07_only_selected_branch_no_tags_no_branch_switch() {
     assert!(w.try_g(&rb, &["cat-file", "-e", &m2]).is_none());
     assert!(w.try_g(&rb, &["cat-file", "-e", &tag_obj]).is_none());
 
-    // 不自動切分支：B 在別的分支時 Pull 不切換、不動 dev
+    // 不自動切分支：B 在別的分支時 Pull 不切換。
+    // D18 決定 8：非 checkout 的選定分支改以「安全 ref ＋ 帶舊值的 update-ref」快轉（原為 RefusedNotOnBranch、dev 不動）
     w.g(&rb, &["checkout", "-q", "-b", "feature"]);
     let d2 = w.commit(&ra, "dev2.txt", b"dev2\n", "dev-2");
     w.run(&a, p4, |e| e.push(false)).unwrap();
     assert_eq!(
         w.run(&b, p4, |e| e.pull()).unwrap(),
-        PullOutcome::RefusedNotOnBranch
+        PullOutcome::FastForwarded {
+            from: d1.clone(),
+            to: d2.clone()
+        }
     );
     assert_eq!(w.g(&rb, &["symbolic-ref", "HEAD"]), "refs/heads/feature");
-    assert_eq!(w.g(&rb, &["rev-parse", "refs/heads/dev"]), d1);
+    assert_eq!(w.g(&rb, &["rev-parse", "refs/heads/dev"]), d2);
+    assert_eq!(w.g(&rb, &["rev-parse", "refs/amagi/safety/dev"]), d1);
     assert_eq!(w.g(&rb, &["rev-parse", "refs/remotes/amagi/dev"]), d2);
 }
 

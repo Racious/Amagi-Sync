@@ -131,12 +131,29 @@ pub fn decrypt_stream<R: Read, W: Write>(
     identity: &age::x25519::Identity,
     max_plain_len: u64,
 ) -> Result<CipherStats, CryptoError> {
+    decrypt_stream_inner(cipher, out, identity, max_plain_len, false)
+}
+
+/// `distinguish_recipient`：收件者不含本機金鑰時回 [`CryptoError::NotARecipient`]（以 age 的錯誤型別判定），
+/// 否則與其他解密失敗同為 [`CryptoError::Decrypt`]（既有行為）。
+fn decrypt_stream_inner<R: Read, W: Write>(
+    cipher: R,
+    out: W,
+    identity: &age::x25519::Identity,
+    max_plain_len: u64,
+    distinguish_recipient: bool,
+) -> Result<CipherStats, CryptoError> {
     let mut cipher = HashReader::new(cipher);
     let dec =
         age::Decryptor::new(&mut cipher).map_err(|e| CryptoError::Header(format!("{e:?}")))?;
     let reader = dec
         .decrypt(std::iter::once(identity as &dyn age::Identity))
-        .map_err(|e| CryptoError::Decrypt(format!("{e:?}")))?;
+        .map_err(|e| match e {
+            age::DecryptError::NoMatchingKeys if distinguish_recipient => {
+                CryptoError::NotARecipient
+            }
+            other => CryptoError::Decrypt(format!("{other:?}")),
+        })?;
     let mut plain_w = HashWriter::new(out);
     // 多讀一個位元組，用來判斷是否超過上限
     let mut limited = reader.take(max_plain_len.saturating_add(1));
@@ -188,5 +205,17 @@ pub fn decrypt_bytes(
 ) -> Result<Vec<u8>, CryptoError> {
     let mut out = Vec::new();
     decrypt_stream(cipher, &mut out, identity, max_plain_len)?;
+    Ok(out)
+}
+
+/// 同 [`decrypt_bytes`]，但密文的收件者不含本機金鑰時回 [`CryptoError::NotARecipient`]，
+/// 讓上層能以錯誤型別（而非訊息字串）判定「尚未加密給本機」（D20 決定 10）。
+pub fn decrypt_bytes_checked(
+    cipher: &[u8],
+    identity: &age::x25519::Identity,
+    max_plain_len: u64,
+) -> Result<Vec<u8>, CryptoError> {
+    let mut out = Vec::new();
+    decrypt_stream_inner(cipher, &mut out, identity, max_plain_len, true)?;
     Ok(out)
 }

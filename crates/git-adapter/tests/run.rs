@@ -218,3 +218,26 @@ fn query_token_is_redacted_in_error_and_event() {
     let dump = format!("{:?}", events.lock().unwrap());
     assert!(!dump.contains("SYNTH_QUERY_TOKEN"), "log 事件洩漏：{dump}");
 }
+
+/// M2 r1：錯誤訊息須能分辨「無 exit code」、一般 exit code、Windows 的負值結束碼（含 NTSTATUS），
+/// 以及 stderr 空白（審查曾見 `code: -1`、stderr 空白而無從判斷）。
+#[test]
+fn m2r1_failed_message_distinguishes_exit_kinds_and_empty_stderr() {
+    use amagi_git_adapter::{describe_exit, NO_EXIT_CODE};
+    assert_eq!(describe_exit(&1), "exit 1");
+    assert!(describe_exit(&NO_EXIT_CODE).contains("無 exit code"));
+    let m1 = describe_exit(&-1);
+    assert!(
+        m1.contains("0xFFFFFFFF") && m1.contains("非無法取得"),
+        "{m1}"
+    );
+    let nt = describe_exit(&(0xC000_0142_u32 as i32));
+    assert!(nt.contains("0xC0000142") && nt.contains("NTSTATUS"), "{nt}");
+    let e = GitError::Failed {
+        args: "rev-parse".into(),
+        code: -1,
+        stderr: String::new(),
+    };
+    let s = e.to_string();
+    assert!(s.contains("0xFFFFFFFF") && s.contains("stderr 空白"), "{s}");
+}
