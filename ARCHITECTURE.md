@@ -92,7 +92,7 @@
 | `policy` | 專案授權、branch allowlist、未支援狀態檢查 | 未實作 |
 | `journal` | SQLite：路徑對應、快取、操作紀錄、鎖 | 未實作 |
 | `cli` | `amagi-sync status/push/pull/fetch/history`，JSON 輸出 | 未實作 |
-| `app-ui` | Tauri 2 + Vue 3（M2） | 未實作；原型見 `docs/prototypes/` |
+| `app-ui` | Tauri 2 + Vue 3（M2） | 最小版已實作於 `desktop/`（前端）與 `desktop/src-tauri/`（後端，不納入主 workspace）：單一視窗的專案清單、狀態、Push／Pull、以路徑加入專案；只透過 `app-service` 的 `Service` 與既有 DTO。其餘畫面未實作，原型見 `docs/prototypes/` |
 
 `StorageProvider` 需提供的語意（由 POC 歸納）：讀取目前 head 識別、讀取 head 下指定路徑的位元組、
 「以某 head 為前提」原子發布一組檔案並在前提不成立時明確拒絕。

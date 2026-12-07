@@ -2,7 +2,8 @@
 resolver = "2"
 members = ["crates/git-adapter", "crates/crypto", "crates/storage-git", "crates/journal", "crates/sync-core", "crates/keystore", "crates/app-service", "crates/cli"]
 # poc/ 為 M0 隔離驗證，保留作參考，不納入正式 workspace。
-exclude = ["poc"]
+# desktop/src-tauri 為桌面視窗（Tauri 2）：編譯需先有前端產物，另成獨立套件，不影響引擎與 CLI 的建置與測試。
+exclude = ["poc", "desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

@@ -8,6 +8,7 @@
 - 2026-11-26：M1 步驟 1–7 完成並經兩段 Codex 審查結案，`aec08e4`、`a66c405` 已推。
 - 2026-11-27：M1 步驟 8（測試補齊）完成，總審 r1、r2 結案（老爺確認不送 r3），`cargo test --workspace` 116／0；commit 待老爺確認。
 - 未完成：`DECISIONS.md` 待決僅剩 #5（GitHub 測試 repo，步驟 9 需要）；SourceTree Custom Actions（步驟 10）。正式前端依企劃排在 M2。
+- 2026-12-07：M2 A 段（引擎補強）`956a6b5` 已推 `origin/main`；公司電腦已正式初始化（跨機實測第 1 步）；M2 B 段最小桌面視窗完成並經交叉審查 r1 修正，待 commit。未完成：跨機實測第 2–4 步、視窗關閉策略與 D20 待老爺確認、引擎偶發測試失敗根因、待決 #7／#8。
 
 ## 工作線：M0 技術可行性驗證 POC（2026-11-25 起，進行中：R1 已修並經 r2 複審關閉；SourceTree Custom Actions POC 未做；程式已於 3258846 提交）
 
@@ -189,7 +190,7 @@
   - 未結案：步驟 9（真實 GitHub）、步驟 10（SourceTree）；T06 storage 損壞偵測待 M2 評估。工作線保留，不歸檔。
   - 未做：commit／push（待老爺確認）。
 
-## 工作線：M2 桌面 UI（2026-11-27 起，進行中：計畫已核可，A 段步驟 1–5 完成（步驟 5 為縮減版）、未 commit、待交叉審查；D18、D19 已核可；D20 待老爺確認）
+## 工作線：M2 桌面 UI（2026-11-27 起，進行中：A 段步驟 1–5 完成並經交叉審查 r1 修正，已 commit `956a6b5` 並推送；B 段最小桌面視窗完成並經交叉審查 r1 修正，待 commit；跨機實測第 1 步完成、第 2–4 步待老爺回家操作；D18、D19 已核可；D20 與視窗關閉策略待老爺確認）
 
 ### 緣由與順序調整
 
@@ -632,3 +633,85 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
   - 步驟 4 範圍由天城擴增而未先說明代價，導致老爺對進度的預期落空。
   - 未提交成果累積到約六千行才送審，審查與中斷風險都被放大；之後每步完成即送審提交。
 - 歸檔：M2 工作線尚有 B 段未做，屬未結案，依規則保留於本檔，不搬移。
+
+### 步驟結果（續六）：跨機實測第 1 步（公司電腦正式初始化）
+
+- 2026-12-07 **公司電腦正式身分建立**（老爺指示「好，執行第 1 步」；本機為公司電腦）
+  - 做了什麼：以 HEAD `956a6b5` 重建 release 執行檔；在預設資料目錄 `%LOCALAPPDATA%\AmagiSync`（原不存在）執行 `init`；`storage add` 指向 `amagi-sync-store`；`storage check` 回「Private（允許發布）」；`device export` 匯出裝置檔。
+  - 結果：裝置 ID `56b0dc22-c47d-44ea-8a7f-9e702002b28d`；指紋 `1DED-C304-FB3C-3BF3-691C-0A19-1A19-A619`；各指令 exit 0。
+  - 改了哪些檔：repo 內無追蹤檔變更。新增未追蹤且本機排除（`.git/info/exclude` 加 `/pairing/`）的 `pairing/company-device.json`（僅公鑰，無 BOM）與 `pairing/家中電腦步驟.md`。
+  - 更正：保管庫現有三代密文只加密給暫存目錄的兩把模擬金鑰，家中電腦無法解開；須先由公司電腦加入家中裝置並重新 Push。
+  - 未完項：第 2 步（家中：建置、init、加入公司裝置、匯出家中裝置檔）待老爺回家操作；第 3 步（公司：加入家中裝置、Push 合成專案）；第 4 步（家中：restore）。尚未在本機登記任何專案。
+  - 步驟檔驗證：以暫存資料目錄模擬家中電腦，`device export | Out-File -Encoding ascii` 的檔案可被 `device add` 讀入（exit 0）；指紋錯一碼被拒（exit 3）。
+  - 未涵蓋：家中電腦的 clone、建置與 Git 登入（真實第二台機器）尚未實測。
+
+### B 段最小桌面視窗：企劃與步驟（2026-12-07，老爺指示「開始做視窗」）
+
+- 範圍（依老爺「最基本需求先能達到就好」）：單一視窗——專案清單、各專案狀態、重新整理、Push、Pull、以路徑加入既有專案；本機身分與保管庫只讀顯示。
+- 不做（延後）：首次啟動精靈、裝置配對、restore、批次、紀錄、分歧引導、偏移計、深色主題、多語系、系統匣。這些仍用 CLI。
+- 技術決定：
+  - `desktop/`（Vue 3＋TypeScript＋Vite）與 `desktop/src-tauri/`（Tauri 2），以 path 依賴 `amagi-app-service`，只呼叫 `Service` 與既有 DTO。
+  - `desktop/src-tauri` **不納入主 workspace**（`exclude`）：Tauri 編譯需先有前端產物，納入會使 `cargo test --workspace` 與家中只建 CLI 的流程依賴 Node；代價是另一份 `Cargo.lock` 與 target。
+  - Tauri CLI 用 npm 開發依賴 `@tauri-apps/cli`（DECISIONS.md「套件」條款已同意安裝 tauri-cli 與前端依賴），不裝 cargo 版。
+  - 不引入 Pinia、vue-i18n、任何 Tauri plugin（單畫面不需要）；偏離 PROJECT_PLAN 的 Pinia，待畫面增加時再加。
+  - 安全：無 shell／fs／http plugin、capabilities 只給 `core:default`、設 CSP、不載入遠端內容；指令型別化、阻塞工作放背景執行緒。
+  - 資料目錄與 CLI 相同（預設 `%LOCALAPPDATA%\AmagiSync`，可用 `AMAGI_SYNC_HOME` 覆寫），與 CLI 共用同一把鎖。
+- 步驟：
+  - B1：Tauri 後端與指令（`app_info`、`list_projects`、`project_status`、`project_add`、`push`、`pull`），指令邏輯抽成可測函式並以合成資料測試。
+  - B2：Vue 前端單畫面。
+  - B3：建置並實機驗證（合成專案＋本機路徑保管庫；以 WebView2 遠端除錯埠驅動真實視窗，走 UI→指令→引擎）。
+  - B4：fmt／clippy／test（主 workspace 與 desktop 各自）。
+  - B5：文件更新、Codex 交叉審查、Commit 預覽。
+
+### 步驟結果（續七）：B 段最小桌面視窗
+
+- 2026-12-07 **B1 Tauri 後端與指令完成**
+  - 做了什麼：新增 `desktop/src-tauri`（Tauri 2，排除於主 workspace）；`core.rs` 為指令邏輯（`app_info`、`list_projects`、`project_status`、`project_add`、`push`、`pull`），只呼叫 `Service` 並回傳既有 DTO；`lib.rs` 註冊 Tauri 指令並把工作放到阻塞執行緒；錯誤以 `ErrorKind`（busy／not_recipient／storage_not_private／invalid_input／failed）型別化。
+  - 改了哪些檔：新增 `desktop/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json,icons/*,src/{main,lib,core}.rs,tests/core.rs}`；修改根 `Cargo.toml`（exclude）、`.gitignore`。
+  - 驗證：`cargo fmt`；`cargo clippy --all-targets -- -D warnings` 通過；`cargo test` 6 通過、0 失敗。
+  - 過程中的失敗與修正：首次 6 項中 3 項失敗——(1) 測試直接下 Git 指令讀 bare 保管庫，被本機全域設定 `safe.bareRepository=explicit` 擋下（測試問題；改為隔離全域設定並以 `--git-dir` 明確指定）；(2) 測試假設服務層會拒絕非 Git 資料夾，實際不會。
+  - 發現（既有行為，未改引擎）：`Service::project_add` 只記錄路徑，不檢查是否為 Git repo，CLI 亦同。視窗端在 `core::project_add` 加上「資料夾內須有 `.git`」的檢查；引擎層是否也該檢查，另列待辦。
+- 2026-12-07 **B2 Vue 前端完成**
+  - 做了什麼：`desktop/`（Vue 3＋TypeScript＋Vite）單一畫面——專案清單、狀態標籤、補充說明、Push／Pull、未提交變更的確認列、以路徑加入專案、未初始化與未設定保管庫的提示、底部顯示保管庫與本機指紋；同一時間只執行一個操作；文字只依型別化欄位產生。
+  - 改了哪些檔：新增 `desktop/{package.json,package-lock.json,vite.config.ts,tsconfig.json,index.html,src/{main.ts,App.vue,api.ts,text.ts,style.css,vite-env.d.ts}}`。
+  - 驗證：`npm install` 0 個已知弱點；`npm run build`（`vue-tsc --noEmit`＋`vite build`）exit 0。
+- 2026-12-07 **B3 建置與實機驗證完成**
+  - 做了什麼：`npx tauri build --no-bundle` 產出 `desktop/src-tauri/target/release/amagi-sync-desktop.exe`（約 14.6 MB）；以 `AMAGI_SYNC_HOME` 指向暫存資料目錄、`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port` 啟動真實視窗，Node 腳本經 CDP 實際點擊並另以 Git 指令核對保管庫與工作區。全程合成專案＋本機 bare 保管庫，未連網、未碰正式資料目錄。
+  - 結果：第一輪 29 項全過。看截圖發現狀態列的指紋被截斷 → 修 `style.css`（指紋不縮、只截保管庫網址）並重建。
+  - 重建後複驗：第一次在啟動階段失敗 3 項後中止——原因是驗證腳本的等待條件有競態（畫面未掛載即判定為閒置；當時背景有全套測試在跑、載入較慢），非視窗缺陷；修正等待條件後在全新環境重跑，29 項全過，截圖確認指紋完整顯示。
+  - 未涵蓋：見 `TASKS.md`「M2 B 段：最小桌面視窗」的未涵蓋清單。
+- 2026-12-07 **B4 主 workspace 驗證**
+  - `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0。
+  - `cargo test --workspace`：第 1 次失敗 1 項（與 Tauri 建置同時進行，未保存輸出，項目不明）；第 2 次失敗 1 項（`d20_revoked_device_shows_extra_and_cannot_read_after_rotation`：Push 回 `PublishUnknown`「讀回確認失敗：ls-tree 失敗」）；第 3、4 次皆 203 通過、0 失敗。本次未改 `crates/` 任何程式，判定為既有偶發問題，不阻擋本次驗收，但在真實使用時可能表現為 Push 回報「結果未知」，應優先追查。
+- 2026-12-07 **B5 文件與交辦**
+  - 更新 `ARCHITECTURE.md` 模組表、`TASKS.md`（新增 B 段章節；補上 r1 修正段遺留的「驗證與突變檢查：〔待填〕」）。
+  - 交辦單：`.amagi/reports/2026-12-07-m2-desktop-min-r1-brief.md`；待 Codex 審查，報告落點 `...-r1-review.md`。
+  - 未完項：交叉審查、Commit 預覽；跨機實測第 2–4 步；`workflow-state.md` M2 工作線標題待更正（已 commit `956a6b5` 並推送）。
+
+### 交叉審查 r1：B 段最小桌面視窗（2026-12-07）
+
+- 等待：第一輪背景盯檔約 9.5 分鐘逾時後天城停下回報；老爺指示「希望之後能自己偵測，好的就繼續，不需要我提醒」。改為逾時即接力再等，第二輪偵測到報告（15:44 落檔）後直接接續。
+- Codex 結論：R1（中）專案狀態與 Push 訊息忽略逐 ref 差異、R2（中）整體重新整理失敗時殘留舊狀態；未發現資料破壞或任意 shell 路徑。
+- 天城評估：兩項皆採納（屬實、標準修法、無實質取捨），依工作流逕修；逐項評估見 `.amagi/reports/2026-12-07-m2-desktop-min-r1-resolution.md`。
+- 待老爺裁決：視窗關閉時 Push 進行中的處理（維持現況並列限制／關閉時等待完成）。天城建議後者，排在家中實測之後。
+
+### 步驟結果（續八）：交叉審查 r1 修正
+
+- 2026-12-07 **R1、R2 修正完成**
+  - 做了什麼：前端補齊逐 ref 型別；專案狀態改為彙總所有 ref；Push／Pull 訊息改收完整報告，有 ref 被擋時為「部分完成」並附逐項明細；重新整理開始即讓既有各列失效，失敗時各列顯示未能確認；未知錯誤種類歸為一般錯誤；實機腳本改為自足並納入 repo；新增前端測試。
+  - 改了哪些檔：`desktop/src/{api.ts,text.ts,App.vue,style.css}`、新增 `desktop/src/text.test.ts`、`desktop/e2e/drive.mjs`；`desktop/{package.json,package-lock.json,tsconfig.json}`；`TASKS.md`。後端 `src-tauri` 未改。
+  - 驗證：`npm test` 9 通過；`npm run build` exit 0；`src-tauri` `cargo fmt --check`、clippy `-D warnings`、`cargo test` 6 通過；重建 release 視窗後 `node e2e/drive.mjs` 46 項全過（含以真實引擎重現審查方的雙分支反例，與資料庫無效時的重新整理）。
+  - 過程中的失敗：測試檔一處型別標註錯誤使 `vue-tsc` 失敗（測試本身通過），修正標註後 build 通過。
+  - 未做：r2 複審；突變檢查；修正前的失敗未由天城另行重現（以審查方的函式實測為據）。
+
+### after-task-review（2026-12-07，M2 B 段最小視窗）
+
+- 專案內仍沒有 `.amagi/after-task-review.md`，以自問方式回顧，未建立該檔。
+- 需求是否達成：最小視窗（清單、狀態、Push、Pull、加入專案）完成；init、配對、restore、輪替仍在 CLI，符合老爺收斂後的範圍。
+- 證據是否客觀：前端 9 項、後端 6 項、實機 46 項皆天城親跑；主 workspace 203 項在本工作線內有 2 次全綠、2 次各失敗 1 項。
+- 未解風險：引擎偶發失敗根因未明（真實使用時可能表現為 Push 回報「結果未知」）；視窗關閉策略未定；真實 GitHub、離線、分歧、待輪替的畫面未實機觸發；第二台電腦未測。
+- 流程檢討：
+  - 審查抓到的 R1 是天城只用單分支合成專案驗證所致；視窗會載入 CLI 登記的任何專案，驗證資料應涵蓋引擎支援的形態，而不是只涵蓋視窗自己能建立的形態。
+  - 實機腳本一開始放在暫存目錄，審查方無法重跑；驗證腳本應一開始就放進 repo。
+  - 等待審查報告時逾時一次就停下，讓老爺得回來提醒；已改為接力等待並記入記憶。
+- 歸檔：M2 工作線尚有跨機實測與後續畫面，屬未結案，保留於本檔，不搬移。

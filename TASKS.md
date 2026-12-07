@@ -363,7 +363,30 @@ cargo test --workspace
 - **已知限制（R3 殘餘時間差）**：CAS 前的重查與 CAS 之間仍有極短時間差，Amagi 的互斥鎖管不到原生 Git／SourceTree。CAS 後才發現被切入時不回報成功，改回 `AdvancedWorktreeStale` 由使用者處理；無法完全消除。
 - **已知限制（R4）**：要移除裝置必須明確撤銷，不能靠清單缺席。復原金鑰被撤銷時是自清單移除（不進 revoked，沿用既有設計），因此仍列有該復原金鑰的清單匯入後會再加入它——此行為在整份取代時已存在，本次未改。
 - **已知限制（R2）**：只對 config 寫入失敗這個邊界做故障注入；錨點寫入與可信清單寫入的失敗未注入。
-- 驗證與突變檢查：〔待填〕
+- 驗證與突變檢查：fmt、clippy `-D warnings` 皆 exit 0；`cargo test --workspace` 203 通過、0 失敗（新增 8 項 `m2r1_*`）；R1、R2、R3（CAS 前）、R3（CAS 後）、R4 五處突變皆被對應回歸測試抓到，還原後全綠。細節見 `.amagi/reports/2026-12-01-m2-engine-r1-resolution.md`。
+
+### M2 B 段：最小桌面視窗（2026-12-07；交叉審查 r1 已修正，未送 r2）
+
+依老爺「最基本需求先能達到就好」收斂為單一視窗；其餘畫面（首次啟動、裝置配對、restore、批次、紀錄、分歧引導、偏移計、設定）未實作，仍用 CLI。
+
+- 位置：`desktop/`（Vue 3＋TypeScript＋Vite）、`desktop/src-tauri/`（Tauri 2）。後端不納入主 workspace（根 `Cargo.toml` `exclude`），引擎與 CLI 的建置、測試不需要 Node。
+- 如何重跑：
+  - 前端：`cd desktop && npm install && npm run build`（含 `vue-tsc --noEmit`）；`npm test`（Node 內建測試執行器，9 項）。
+  - 後端測試：`cd desktop/src-tauri && cargo test`（需先有 `desktop/dist`）；`cargo clippy --all-targets -- -D warnings`。
+  - 執行檔：`cd desktop && npx tauri build --no-bundle` → `desktop/src-tauri/target/release/amagi-sync-desktop.exe`。資料目錄與 CLI 相同，可用 `AMAGI_SYNC_HOME` 覆寫。
+  - 實機：`cd desktop && node e2e/drive.mjs`（需先建好 CLI 與視窗的 release 執行檔；自建合成環境、自行啟動與關閉視窗）。
+  - 桌面套件不在主 workspace 內：主 workspace 的 fmt／clippy／test 全綠**不涵蓋**桌面，須另跑上列命令。
+- 指令（`src-tauri/src/core.rs`，皆只呼叫 `Service`）：`app_info`、`list_projects`、`project_status`（`status_view`）、`project_add`、`push`（`push_report`）、`pull`（`pull_report`）。錯誤以 `ErrorKind` 型別化，前端不比對訊息字串。
+- 安全：無任何 Tauri plugin；設 CSP、不載入遠端內容；`withGlobalTauri` 關閉；capabilities 為 `core:default`（這是一組核心權限，並不限制自訂指令或其路徑參數——安全邊界在本機前端與 Rust 服務層的檢查：`normalize`、須為已登記專案、Push 前的 Private 檢查）。Push 的 Private 檢查沿用服務層（S09），視窗無法繞過（未使用 `with_engine`）。
+- 證據：
+  - 後端 `tests/core.rs` 6 項（合成 repo＋本機 bare 保管庫）：未初始化／身分／保管庫顯示；錯誤輸入（空白、相對路徑、不存在、非 Git 資料夾、空分支）不登記；發布兩代與狀態關係；dirty 未確認時拒絕且保管庫不變、確認後發布且工作區未提交內容原封不動；鎖被持有時回 `busy` 且保管庫不變；JSON 形狀與前端型別一致。
+  - 前端 `src/text.test.ts` 9 項：單分支各種關係；主要分支相等而其他分支 ahead／behind／diverged／未發布時不顯示已同步；Push 已發布但其他 ref 被擋為「部分完成」；Pull 彙總成功但有 ref 被拒為「部分完成」；離線快取顯示未確認；未知錯誤形狀歸為一般錯誤。
+  - 實機 `e2e/drive.mjs`（真實 release 視窗，經 WebView2 遠端除錯埠實際點擊；合成專案＋本機 bare 保管庫；46 項全過，每一步另以 Git 指令核對保管庫 head 與工作區）：錯誤路徑被拒 → 加入專案（不發布）→ Push 第 1 代 → 新 commit 顯示「待上傳 1」→ dirty 時先出確認列且保管庫不變 → 確認後第 2 代、未提交內容仍在 → 本機退回一個 commit 顯示「待下載 1」、Push 被擋且保管庫不變 → Pull 後 HEAD 等於已發布 commit → CLI 登記的雙分支專案逐分支呈現、`main` 發布而 `dev` 落後時為「部分完成」且專案不顯示已同步、Pull 後才已同步 → 資料庫暫時無效時重新整理出現錯誤橫幅、各列不保留舊狀態，復原後回到已同步。
+- **未涵蓋**：真實 GitHub 保管庫經視窗操作（Private 檢查的畫面呈現）；離線時的「未確認」標示（文字與樣式已寫，未實機觸發）；分歧、待輪替、tag 衝突的畫面（只有型別對應，未實機觸發）；第二台裝置；高 DPI 與極窄視窗；安裝程式（未打包）；鍵盤操作與無障礙稽核；`App.vue` 的互動流程沒有單元測試（只有文字對應的 9 項與實機腳本）；兩端型別為手寫對應、沒有自動比對；視窗關閉時若 Push 進行中，程式直接結束，結果需以 CLI `recover` 查證（處理方式待老爺裁決，未實測此邊界）。
+- **交叉審查 r1**（`.amagi/reports/2026-12-07-m2-desktop-min-r1-{brief,review,resolution}.md`）：R1（中）多分支專案把部分完成顯示成成功／已同步、R2（中）重新整理失敗時殘留舊狀態，皆採納並修正；另補未知錯誤形狀的處理、把實機腳本納入 repo。未送 r2。
+- **偏離 PROJECT_PLAN**：未引入 Pinia 與 vue-i18n（單畫面不需要，畫面增加時再加）；深色主題僅跟隨系統，無手動切換。
+- **發現（既有行為）**：`Service::project_add` 與 CLI `project add` 只記錄路徑，不檢查是否為 Git repo；視窗端另加「資料夾內須有 `.git`」的檢查，引擎層未改。
+- **偶發失敗新證據**：本步驟主 workspace 全套跑 4 次：2 次各失敗 1 項（其中一次與 Tauri 建置同時進行）、2 次 203 通過 0 失敗。其中一次留下訊息：`d20_revoked_device_shows_extra_and_cannot_read_after_rotation` 的 Push 回 `PublishUnknown`「推送已被遠端接受，但讀回確認失敗：Git 輸出無法解析：ls-tree 失敗」。本次未改引擎程式；根因未明（是否與負載有關尚未證實），待查。
 
 ### 步驟 8 觀察
 
