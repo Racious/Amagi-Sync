@@ -173,8 +173,10 @@ dependencies = [
  "amagi-journal",
  "amagi-sync-core",
  "clap",
+ "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

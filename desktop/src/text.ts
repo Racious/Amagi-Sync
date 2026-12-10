@@ -4,7 +4,13 @@
 // 整體是否完成一律逐 ref 判斷——只有全部 ref 都相等才顯示「已同步」，
 // 有任何 ref 被略過或被拒就不顯示為成功。
 import type {
+  AvailableProject,
+  AvailableProjects,
+  BatchResult,
   CmdError,
+  InitDone,
+  InviteCancelled,
+  Joined,
   PullReport,
   PullResult,
   PushReport,
@@ -14,6 +20,7 @@ import type {
   RefStatus,
   Status,
   StatusView,
+  TrustNotice,
 } from "./api.ts";
 
 export type Tone = "ok" | "up" | "down" | "div" | "fail" | "mute";
@@ -127,7 +134,7 @@ export function notesOf(v: StatusView): string[] {
     notes.push("有未提交的變更（只會同步已提交的內容）");
   }
   if (s.rotation !== null) {
-    notes.push("裝置清單有變動，需要輪替：請在命令列執行 amagi-sync device rotate");
+    notes.push("裝置清單有變動，需要重新加密（輪替）：請按此專案的「重新加密」");
   }
   return notes;
 }
@@ -208,10 +215,57 @@ export function pushRefText(r: RefPushResult): { blocked: boolean; text: string 
   }
 }
 
+/** 發布類操作開始前另外發布了本機的信任清單檔時的說明。那是獨立的發布：即使操作被拒、待確認或失敗，它也已寫入保管庫。 */
+export const TRUST_PUBLISHED_NOTE =
+  "另已發布這台電腦的信任清單（讓其他電腦得知可信清單；與這次操作的結果無關）";
+
+/** 在訊息的明細補上「另外發布了信任清單」（已有就不重複）。 */
+export function withTrustNote(m: Message, noted: boolean): Message {
+  if (!noted || m.details.includes(TRUST_PUBLISHED_NOTE)) {
+    return m;
+  }
+  return { ...m, details: [...m.details, TRUST_PUBLISHED_NOTE] };
+}
+
+/** 操作被未提交變更擋下、等待確認，但信任清單已先發布：專案內容尚未發布，這件事仍要讓使用者知道。 */
+function trustOnlyMessage(): Message {
+  return plain(
+    "ok",
+    "已發布這台電腦的信任清單（讓其他電腦得知可信清單）；專案內容尚未發布，請看上方的確認",
+  );
+}
+
+export interface PushView {
+  /** 因未提交變更被擋下，需使用者確認後重試 */
+  confirmDirty: boolean;
+  message: Message | null;
+  /** 信任清單已發布、但結果還在等確認：確認後的結果要接著交代（那一次不會再回報） */
+  trustNoted: boolean;
+}
+
+/**
+ * Push 在畫面上的結果。`carried`：這是確認未提交變更後的重試，且前一次已發布信任清單。
+ * 信任清單的發布不可因為「先要確認」而從畫面上消失（r2 審查 F6）。
+ */
+export function pushView(report: PushReport, carried: boolean): PushView {
+  const noted = report.trust_published === true || carried;
+  if (report.outcome.kind === "refused_dirty") {
+    return { confirmDirty: true, message: noted ? trustOnlyMessage() : null, trustNoted: noted };
+  }
+  return {
+    confirmDirty: false,
+    message: withTrustNote(pushMessage(report), noted),
+    trustNoted: false,
+  };
+}
+
 export function pushMessage(report: PushReport): Message {
   const base = pushOutcomeText(report.outcome);
   const items = report.refs.map((r) => ({ name: refName(r.name), ...pushRefText(r.result) }));
   const details = items.length > 1 ? items.map((i) => `${i.name}：${i.text}`) : [];
+  if (report.trust_published === true) {
+    details.push(TRUST_PUBLISHED_NOTE);
+  }
   const blocked = items.filter((i) => i.blocked);
   // 主要分支已發布，但其他 ref 被略過或被拒：只算部分完成，不顯示為成功
   if (report.outcome.kind === "published" && blocked.length > 0) {
@@ -326,4 +380,205 @@ export function errorMessage(e: CmdError): Message {
 export function folderName(repo: string): string {
   const parts = repo.split(/[\\/]/).filter((p) => p.length > 0);
   return parts[parts.length - 1] ?? repo;
+}
+
+// ───────────── D21：第一次設定、邀請、可取回專案、通知 ─────────────
+
+/** 裝置或專案 ID 的短寫（顯示用；完整 ID 以命令列查詢）。 */
+export function shortId(id: string): string {
+  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
+}
+
+export function initMessage(done: InitDone): Message {
+  return plain(
+    "ok",
+    `已完成初始化。使用的 Git：${done.git_path}（${done.git_version}）— 請確認這是您信任的 Git。接下來請設定保管庫位址`,
+  );
+}
+
+export function joinedMessage(j: Joined): Message {
+  return plain(
+    "ok",
+    `已加入：這台電腦現在信任 ${j.devices} 台裝置（含本機），邀請來自裝置 ${shortId(j.inviter_device_id)}`,
+  );
+}
+
+/**
+ * 接上既有資料夾：只是登記，內容是否一致要看接著顯示的狀態。接上後補查狀態失敗時要照實交代——
+ * 之後畫面的重新查詢即使成功，也不可把這次的失敗原因蓋掉（r5 審查 I1）。
+ */
+export function attachMessage(repo: string, statusNote: string | null = null): Message {
+  if (statusNote !== null) {
+    return plain("refused", `已接上既有資料夾 ${repo}；${statusNote}。請看下方狀態，需要時按 Pull 與保管庫對齊`);
+  }
+  return plain("ok", `已接上既有資料夾 ${repo}；請看下方狀態，需要時按 Pull 與保管庫對齊`);
+}
+
+/**
+ * 取消邀請。邀請包確定從保管庫刪除後才撤銷替它產生的裝置——新電腦若已搶先加入，取消不該變成
+ * 撤銷一台正在使用的電腦。所以收尾未完成時只能說「已登記」，不可說成已取消或已撤銷（r2 審查 F1）。
+ */
+export function cancelledMessage(c: InviteCancelled): Message {
+  const dev = shortId(c.device_id);
+  if (c.pending !== null) {
+    // 裝置已另行撤銷（手動撤銷等）時不可說成尚未撤銷（r4 審查 H3）。本機紀錄還在不代表邀請包還在保管庫，
+    // 已撤銷時發布的清單是否含撤銷也看先後：兩者都不斷言（r5 審查 I2）
+    if (c.revoked) {
+      const published = c.trust_published ? "（另已發布這台電腦的信任清單）" : "";
+      return plain(
+        "refused",
+        `已登記取消，但收尾還沒確認（${c.pending}）：裝置 ${dev} 已在這台電腦撤銷，之後同步時會自動完成${published}`,
+      );
+    }
+    const extra = c.trust_published ? "（另已發布這台電腦的信任清單，但還不含這筆取消）" : "";
+    return plain(
+      "refused",
+      `已登記取消，但還沒完成（${c.pending}）：之後同步時會自動完成。完成前邀請碼仍可能被使用，替它產生的裝置 ${dev} 也尚未撤銷${extra}`,
+    );
+  }
+  // 撤銷已在這台電腦生效，但還無法確認其他電腦已得知（r3 審查 G4、r4 審查 H3）：不可說成都已得知，
+  // 也不可斷言尚未通知（同步出錯時可能其實已發布）
+  if (c.unannounced !== null) {
+    return plain(
+      "ok",
+      `已取消邀請，並在這台電腦撤銷裝置 ${dev}；但還無法確認其他電腦已得知（${c.unannounced}），之後同步時會再核對並通知`,
+    );
+  }
+  return plain("ok", `已取消邀請，並撤銷替它產生的裝置 ${dev}；其他電腦下次同步時會得知`);
+}
+
+/** 信任名單變動通知的文字；不認得的種類也要有文字。 */
+export function noticeText(n: TrustNotice): string {
+  const dev = shortId(n.device_id);
+  const from = n.source_device_id === null ? "" : `（消息來自裝置 ${shortId(n.source_device_id)}）`;
+  switch (n.kind) {
+    case "device_added":
+      return `新裝置 ${dev} 已加入可信清單${from}。專案顯示需要重新加密時，請按該專案的「重新加密」；不認得這台裝置請在命令列以 amagi-sync device revoke 撤銷`;
+    case "recovery_added":
+      return `新增了復原金鑰 ${dev}${from}`;
+    case "device_revoked":
+      return `裝置 ${dev} 已被撤銷${from}：之後發布的內容不再加密給它`;
+    case "self_revoked":
+      return `這台電腦已被其他裝置列為已撤銷${from}：之後發布的內容不再加密給這台電腦`;
+    case "invite_used":
+      return `邀請已被使用：新電腦 ${dev} 已加入`;
+    case "invite_expired":
+      return `邀請逾期未使用，已作廢並撤銷替它產生的裝置 ${dev}`;
+    case "invite_cancelled":
+      return `邀請已取消（裝置 ${dev}）`;
+    default:
+      return `信任名單有變動：${dev}${from}`;
+  }
+}
+
+/** 邀請時逐專案的重新加密結果。 */
+export function inviteRotationLines(result: BatchResult): { ok: boolean; text: string }[] {
+  return result.items.map((i) => {
+    const name = folderName(i.repo);
+    if (i.status === "succeeded") {
+      return { ok: true, text: `${name}：已重新加密，新電腦可以取回` };
+    }
+    if (i.status === "unchanged" || i.status === "skipped") {
+      return { ok: true, text: `${name}：不需重新加密（尚未發布，或已包含新電腦）` };
+    }
+    const detail =
+      i.outcome.kind === "push"
+        ? pushMessage(i.outcome.report).text
+        : i.outcome.kind === "error"
+          ? i.outcome.message
+          : "未取得結果";
+    return { ok: false, text: `${name}：尚未重新加密——${detail}` };
+  });
+}
+
+export type RotateOutcome = PushView;
+
+/**
+ * 單一專案「重新加密」的結果。只有確實發布了才顯示為完成。
+ * `carried` 同 [`pushView`]：不論結果是完成、被拒、待確認或失敗，信任清單已發布就要交代。
+ */
+export function rotateOutcome(result: BatchResult, carried = false): RotateOutcome {
+  const noted = result.trust_published === true || carried;
+  const done = (m: Message): RotateOutcome => ({
+    confirmDirty: false,
+    message: withTrustNote(m, noted),
+    trustNoted: false,
+  });
+  const item = result.items[0];
+  if (item === undefined) {
+    return done(plain("error", "沒有取得重新加密的結果，請重新整理確認目前狀態"));
+  }
+  const o = item.outcome;
+  switch (o.kind) {
+    case "no_rotation_needed":
+      return done(plain("ok", "不需要重新加密"));
+    case "error":
+      return done(plain("error", o.message));
+    case "push": {
+      if (o.report.outcome.kind === "refused_dirty") {
+        return { confirmDirty: true, message: noted ? trustOnlyMessage() : null, trustNoted: noted };
+      }
+      const m = pushMessage(o.report);
+      if (m.tone === "ok" && item.status === "succeeded") {
+        return done({ ...m, text: `已重新加密：${m.text}` });
+      }
+      return done(m);
+    }
+    default:
+      return done(plain("error", "重新加密回傳了非預期的結果，請重新整理確認目前狀態"));
+  }
+}
+
+/** 取回結果：只有確實建立了分支才顯示為已取回。 */
+export function restoreMessage(branch: string, repo: string, result: PullResult): Message {
+  if (result.kind === "initialized") {
+    return plain("ok", `已取回專案：${branch} 位於 ${repo}`);
+  }
+  const base = pullOutcomeText(result);
+  return plain(
+    base.tone === "error" ? "error" : "refused",
+    `專案已登記，但沒有取回內容：${base.text}`,
+  );
+}
+
+export function availableLabel(p: AvailableProject): string {
+  return p.name ?? `未命名專案 ${shortId(p.project_id)}`;
+}
+
+/** 預設取回的分支：有 main 用 main，否則第一個。 */
+export function defaultBranch(p: AvailableProject): string {
+  return p.branches.includes("main") ? "main" : (p.branches[0] ?? "main");
+}
+
+export function availableNotes(a: AvailableProjects): string[] {
+  const notes: string[] = [];
+  if (a.not_for_this_device > 0) {
+    notes.push(
+      `另有 ${a.not_for_this_device} 個專案尚未加密給這台電腦：請在已有該專案的電腦上按「重新加密」（或 Push 一次），再回到這裡按「重新整理」`,
+    );
+  }
+  if (a.unverified > 0) {
+    notes.push(`另有 ${a.unverified} 個專案未通過驗證（簽署的裝置不在可信清單，或內容無效），未列出`);
+  }
+  return notes;
+}
+
+/** `D:\a\b` → `D:\a`；沒有上層時為 null。 */
+export function parentDir(repo: string): string | null {
+  const i = Math.max(repo.lastIndexOf("\\"), repo.lastIndexOf("/"));
+  return i > 0 ? repo.slice(0, i) : null;
+}
+
+/** 專案名稱來自保管庫，只在它是單純的資料夾名時才用來組成建議路徑。 */
+function safeFolderName(name: string | null): string | null {
+  if (name === null || name === "." || name === "..") return null;
+  if (/[\\/:*?"<>|]/.test(name) || /[. ]$/.test(name)) return null;
+  return name;
+}
+
+/** 建議的取回位置（使用者可改）：與本機既有專案放在同一個上層資料夾。沒有依據時留空。 */
+export function suggestDest(base: string | null, p: AvailableProject): string {
+  if (base === null) return "";
+  const sep = base.includes("\\") ? "\\" : "/";
+  return `${base}${sep}${safeFolderName(p.name) ?? `project-${p.project_id.slice(0, 8)}`}`;
 }

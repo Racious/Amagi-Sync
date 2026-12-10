@@ -15,8 +15,18 @@
 //! - 保管庫 Private 驗證（S09；[`visibility`]）：`push`／`push_report`／`batch_run`（Push）／`rotate`
 //!   在發布前檢查一次（整批只查一次），不是 `Local`／`Private` 即回 [`ServiceError::StorageNotPrivate`]，
 //!   不呼叫引擎、不改任何狀態。Fetch／Pull／status／批次計畫不檢查。
+//! - 信任名單自動同步（D21；[`trust_sync`]）：連網操作開始前先讀取並合併其他裝置放在保管庫的信任清單檔，
+//!   會發布或取回的操作（Push／Pull／批次執行／輪替／還原）每次都同步；唯讀查詢（status／Fetch／
+//!   批次計畫／輪替預告）在短間隔內不重複。本機的信任清單檔只在發布類操作（Push／批次 Push／輪替）、
+//!   撤銷裝置與手動同步時發布——讀取類動作維持「不發布、不檢查可見性」（S09）。同步失敗不影響操作本身。
+//! - 邀請碼（D21；[`invite`]）：`invite` 替新裝置產生金鑰、輪替全部專案、把邀請包發布到保管庫並回傳邀請碼；
+//!   `join` 讓全新的資料目錄以保管庫位址＋邀請碼完成初始化、取得金鑰與信任清單；`invite_cancel` 取消邀請。
+//! - 可取回專案清單（D21；[`available`]）：`available_projects` 列出保管庫內本機解得開的專案與名稱。
 
+pub mod available;
 pub mod dto;
+pub mod invite;
+pub mod trust_sync;
 pub mod visibility;
 
 use std::path::{Path, PathBuf};
@@ -38,7 +48,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub use amagi_journal::{TrustEvent, TrustEventKind};
+pub use available::{AvailableProject, AvailableProjects};
 pub use dto::{BatchEvent, BatchKind, BatchStatus, DeviceEntry, DeviceRole};
+pub use invite::{
+    InviteCancelled, InviteCreated, InviteInfo, Joined, CLAIM_SETTLE_SECS, INVITE_TTL_SECS,
+};
+pub use trust_sync::{IgnoredTrustFile, TrustSyncReport, TRUST_SYNC_INTERVAL_SECS};
 pub use visibility::{
     classify_storage_url, GitHubApiProbe, GitHubRepo, ProbeResult, StorageLocation,
     StorageVisibility, VisibilityProbe,
@@ -128,6 +144,9 @@ pub struct ProjectAdded {
     pub branches: Vec<String>,
     /// allowlist：tag（依輸入順序）
     pub tags: Vec<String>,
+    /// 接上既有資料夾後補查保管庫狀態失敗時的說明（登記已完成；下次連線查詢狀態時會補上；r4 審查 H2）。
+    /// 一般登記恆為 `None`。
+    pub status_note: Option<String>,
 }
 
 /// allowlist 變更（新機以外的增刪；D18）。
@@ -203,6 +222,8 @@ pub struct BatchResult {
     pub items: Vec<BatchItem>,
     /// 沒有任何 partial／refused／failed 時才為真
     pub all_ok: bool,
+    /// 這次操作開始前另外發布了本機的信任清單檔（獨立的發布，與各專案的結果無關；r2 審查 F6）
+    pub trust_published: bool,
 }
 
 /// Push 逐 ref 結果中屬於「被略過或被拒」者。
@@ -419,7 +440,21 @@ pub struct Service {
     dir: PathBuf,
     /// 保管庫可見性的 HTTP 探測（S09）；預設為未登入查 GitHub API
     probe: Arc<dyn VisibilityProbe>,
+    /// 唯讀操作的信任名單同步最短間隔（秒；D21）
+    trust_sync_interval: u64,
+    /// 最近一次發布類操作開始前，是否另外發布了本機的信任清單檔（r1 審查 R7）
+    trust_published: std::sync::atomic::AtomicBool,
+    /// 測試用：接上既有資料夾驗證完成、還原或正式登記之前呼叫一次（重現其他操作同時改動該資料夾）
+    attach_probe: std::sync::Mutex<Option<AttachProbe>>,
+    /// 測試用：信任名單同步每一輪整理完邀請之後呼叫；回傳 `Some` 即讓那次同步以錯誤結束
+    tidy_fault: std::sync::Mutex<Option<TidyFault>>,
 }
+
+/// [`Service::with_tidy_fault`] 的掛鉤：回傳 `Some(原因)` 即讓那次同步出錯。
+pub type TidyFault = Box<dyn FnMut() -> Option<String> + Send>;
+
+/// [`Service::with_attach_probe`] 的掛鉤：參數為接上的資料夾。
+pub type AttachProbe = Box<dyn FnOnce(&Path) + Send>;
 
 /// 絕對化並正規化路徑（存在時取 canonical，去掉 Windows 的 `\\?\` 前綴）。
 pub fn normalize(p: &Path) -> Res<PathBuf> {
@@ -454,7 +489,55 @@ impl Service {
         Ok(Service {
             dir,
             probe: Arc::new(GitHubApiProbe::default()),
+            trust_sync_interval: TRUST_SYNC_INTERVAL_SECS,
+            trust_published: std::sync::atomic::AtomicBool::new(false),
+            attach_probe: std::sync::Mutex::new(None),
+            tidy_fault: std::sync::Mutex::new(None),
         })
+    }
+
+    /// 最近一次 Push／輪替開始前，是否另外發布了本機的信任清單檔；讀取後歸零。
+    ///
+    /// 信任清單檔是獨立於專案的發布（r1 審查 R7）：即使緊接著的 Push 被拒或失敗，它也已經寫入保管庫。
+    /// 介面據此向使用者交代，避免「Push 被拒卻多了一筆發布」看起來像異常。
+    pub fn take_trust_published(&self) -> bool {
+        self.trust_published
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 測試用：下一次接上既有資料夾時，在驗證完成、還原或正式登記之前呼叫一次 `probe`
+    /// （重現其他操作同時改動該資料夾、或正式登記寫入失敗；r4 審查 H1）。
+    pub fn with_attach_probe(self, probe: AttachProbe) -> Service {
+        if let Ok(mut p) = self.attach_probe.lock() {
+            *p = Some(probe);
+        }
+        self
+    }
+
+    pub(crate) fn take_attach_probe(&self) -> Option<AttachProbe> {
+        self.attach_probe.lock().ok().and_then(|mut p| p.take())
+    }
+
+    /// 測試用：之後每一輪信任名單同步整理完邀請時呼叫 `fault`；回傳 `Some` 即讓那次同步出錯
+    /// （重現「已在本機結案邀請，之後的步驟才失敗」；r5 審查 I2）。
+    pub fn with_tidy_fault(self, fault: TidyFault) -> Service {
+        if let Ok(mut f) = self.tidy_fault.lock() {
+            *f = Some(fault);
+        }
+        self
+    }
+
+    pub(crate) fn tidy_fault(&self) -> Option<String> {
+        self.tidy_fault
+            .lock()
+            .ok()
+            .and_then(|mut f| f.as_mut().and_then(|f| f()))
+    }
+
+    /// 調整唯讀操作的信任名單同步最短間隔（測試用；0 表示每次都同步）。
+    pub fn with_trust_sync_interval(mut self, secs: u64) -> Service {
+        self.trust_sync_interval = secs;
+        self
     }
 
     /// 改用指定的可見性探測（測試以假探測取代，不連外網）。
@@ -539,6 +622,11 @@ impl Service {
             None => GitExe::discover(),
         }
         .map_err(fail)?;
+        // 以邀請碼加入到一半又改走「第一台電腦」：已在保管庫領取的加入不可丟（那把金鑰已被其他裝置信任）；
+        // 曾送出領取而結果未確認者先向保管庫核對；從未送出者直接作廢
+        if let Some(p) = self.keys().join_pending().map_err(fail)? {
+            self.drop_unfinished_join(&exe, p)?;
+        }
         for d in [self.tmp(), self.no_hooks(), self.dir.join("mirrors")] {
             std::fs::create_dir_all(d).map_err(fail)?;
         }
@@ -593,9 +681,13 @@ impl Service {
     }
 
     /// 撤銷裝置：之後的發布不再加密給它。
+    /// 撤銷後隨即嘗試發布本機的信任清單檔，讓其他裝置得知（D21）；離線或保管庫未確認為 Private 時
+    /// 延後到下次發布類操作，不影響撤銷本身。
     pub fn device_revoke(&self, device_id: &str) -> Res<()> {
         let _lock = self.lock()?;
-        self.keys().revoke_device(device_id).map_err(fail)
+        self.keys().revoke_device(device_id).map_err(fail)?;
+        self.trust_sync_quiet(true, true);
+        Ok(())
     }
 
     /// 產生離線復原金鑰；祕密只在回傳值中出現一次，不寫入本機。
@@ -667,32 +759,43 @@ impl Service {
             .storage(&sid)
             .map_err(fail)?
             .ok_or_else(|| msg("保管庫資料遺失"))?;
-        let gh = match classify_storage_url(&row.url) {
-            StorageLocation::Local => return Ok(StorageVisibility::Local),
-            StorageLocation::Other => return Ok(StorageVisibility::Unconfirmed(
+        Ok(self.visibility_of(&row.url, Path::new(&row.mirror_path), self.git(&cfg)))
+    }
+
+    /// 指定保管庫位址的可見性。`git` 與 `mirror` 只在 GitHub 回「看不到」時用來確認以本機認證確實可存取。
+    /// 以邀請碼加入時尚未寫入設定檔，領取前以此確認（D21，r1 審查 R4）。
+    pub(crate) fn visibility_of(
+        &self,
+        url: &str,
+        mirror: &Path,
+        git: Res<Git>,
+    ) -> StorageVisibility {
+        let gh = match classify_storage_url(url) {
+            StorageLocation::Local => return StorageVisibility::Local,
+            StorageLocation::Other => return StorageVisibility::Unconfirmed(
                 "保管庫不是可辨識的 GitHub repository URL（v1 只支援 GitHub Private repository）"
                     .into(),
-            )),
+            ),
             StorageLocation::GitHub(gh) => gh,
         };
         match self.probe.probe(&gh) {
-            ProbeResult::Public => Ok(StorageVisibility::Public),
-            ProbeResult::Indeterminate(why) => Ok(StorageVisibility::Unconfirmed(format!(
+            ProbeResult::Public => StorageVisibility::Public,
+            ProbeResult::Indeterminate(why) => StorageVisibility::Unconfirmed(format!(
                 "無法向 GitHub 確認 repository 是否公開：{why}"
-            ))),
+            )),
             ProbeResult::NotFound => {
                 // 未登入看不到：以與發布相同的 Git 設定與認證確認確實存在且可存取
-                let checked = self.git(&cfg).and_then(|git| {
-                    GitStorage::open(git, Path::new(&row.mirror_path), &row.url)
+                let checked = git.and_then(|git| {
+                    GitStorage::open(git, mirror, url)
                         .and_then(|s| s.check_remote_access())
                         .map_err(fail)
                 });
-                Ok(match checked {
+                match checked {
                     Ok(()) => StorageVisibility::Private,
                     Err(e) => StorageVisibility::Unconfirmed(format!(
                         "GitHub 未公開此 repository，但以本機 Git 認證也無法存取（可能不存在或認證失敗）：{e}"
                     )),
-                })
+                }
             }
         }
     }
@@ -704,6 +807,62 @@ impl Service {
             None => Ok(()),
             Some(reason) => Err(ServiceError::StorageNotPrivate(reason)),
         }
+    }
+
+    /// 發布類操作（Push、輪替、批次 Push）開始前的信任名單同步（呼叫端須已持有鎖並已通過可見性檢查）。
+    ///
+    /// 與讀取類操作不同，這裡**必須取得有效的同步結果才往下**（r1 審查 R3／R4、r2 審查 F4）：
+    /// - 同步出錯 → 無法確認可信清單是最新的，繼續發布可能把內容加密給已被撤銷的裝置，故中止；
+    /// - 同步途中再次確認可見性，得到「不是 Private 或無法確認」→ 以較新的判定為準，中止；
+    /// - 連不上保管庫 → 中止（若放行，連線隨即恢復時引擎會在沒看過最新撤銷的情況下發布）；
+    /// - 保管庫同時有其他更新（本機清單檔發布被拒）→ 那次更新可能正帶著撤銷，重新同步；
+    ///   數次仍未完成則請使用者重試。
+    ///
+    /// 只有本機一台、或尚未設定保管庫時沒有可同步的對象，直接放行。
+    /// 途中若已發布本機的信任清單檔，記號由 [`Self::take_trust_published`] 取得（中止時亦然）。
+    fn trust_sync_before_publish(&self) -> Res<()> {
+        self.trust_sync_gate("本次不發布專案內容", "本次不發布")
+    }
+
+    /// 同 [`Self::trust_sync_before_publish`]，中止時的說明以 `stop`（完整）與 `short`（簡短）表示
+    /// 不做的事。建立邀請也走這道把關（r3 審查 G2）：邀請會輪替全部專案並發布。
+    pub(crate) fn trust_sync_gate(&self, stop: &str, short: &str) -> Res<()> {
+        let mut last = String::new();
+        for _ in 0..invite::PUBLISH_ATTEMPTS {
+            let result = self.trust_sync_locked(true, true);
+            if let Ok(j) = self.journal() {
+                let _ = match &result {
+                    Ok(_) => j.delete_meta(trust_sync::META_LAST_ERROR),
+                    Err(e) => j.set_meta(trust_sync::META_LAST_ERROR, &e.to_string()),
+                };
+            }
+            let r = result.map_err(|e| {
+                ServiceError::Failed(format!(
+                    "無法確認信任名單是否為最新，為避免把內容加密給已撤銷的裝置，{stop}：{e}"
+                ))
+            })?;
+            if let Some(why) = r.not_private {
+                return Err(ServiceError::StorageNotPrivate(why));
+            }
+            if r.offline() {
+                return Err(ServiceError::Failed(format!(
+                    "連不上保管庫，無法確認信任名單是否為最新；{short}，請確認網路後再試"
+                )));
+            }
+            if !r.remote_moved {
+                return Ok(());
+            }
+            last = r.publish_deferred.unwrap_or_default();
+        }
+        Err(ServiceError::Failed(format!(
+            "保管庫持續有其他更新，無法確認信任名單是否為最新；{short}，請再試一次（{last}）"
+        )))
+    }
+
+    /// 發布類操作開始時歸零「另外發布了信任清單檔」的記號（見 [`Self::take_trust_published`]）。
+    fn begin_publishing(&self) {
+        self.trust_published
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// 登記本機既有 repo；`project_id` 省略時產生新 ID（第二台裝置須沿用同一 ID）。
@@ -739,6 +898,7 @@ impl Service {
             branch: branches.first().cloned().unwrap_or_default(),
             branches: branches.to_vec(),
             tags: tags.to_vec(),
+            status_note: None,
         })
     }
 
@@ -816,6 +976,7 @@ impl Service {
         f: impl FnOnce(&mut Engine<'_, GitStorage>) -> Result<T, SyncError>,
     ) -> Res<T> {
         let _lock = self.lock()?;
+        self.trust_sync_quiet(false, false);
         self.engine_run(repo, |e| f(e).map_err(sync_fail))
     }
 
@@ -826,9 +987,19 @@ impl Service {
         repo: &Path,
         f: impl FnOnce(&mut Engine<'_, GitStorage>) -> Res<T>,
     ) -> Res<T> {
+        let mut j = self.journal()?;
+        self.engine_run_in(&mut j, repo, f)
+    }
+
+    /// 同 [`Self::engine_run`]，但使用指定的 journal（接上既有資料夾時在暫存副本上驗證；r3 審查 G3）。
+    fn engine_run_in<T>(
+        &self,
+        j: &mut Journal,
+        repo: &Path,
+        f: impl FnOnce(&mut Engine<'_, GitStorage>) -> Res<T>,
+    ) -> Res<T> {
         let repo = normalize(repo)?;
         let (cfg, storage, device, trust) = self.engine_parts()?;
-        let mut j = self.journal()?;
         let project = j.project_by_path(&repo).map_err(fail)?.ok_or_else(|| {
             ServiceError::Failed(format!("此路徑尚未登記為專案：{}", repo.display()))
         })?;
@@ -836,7 +1007,7 @@ impl Service {
         let git = self.git(&cfg)?;
         let mut e = Engine::new(
             &storage,
-            &mut j,
+            j,
             &device,
             &trust,
             &ecfg,
@@ -858,6 +1029,7 @@ impl Service {
     /// 已撤銷簽署者等其餘錯誤一律照常回錯，不以快取遮蓋。
     pub fn status_view(&self, repo: &Path) -> Res<StatusView> {
         let _lock = self.lock()?;
+        self.trust_sync_quiet(false, false);
         self.engine_run(repo, |e| match e.status() {
             Ok(report) => {
                 let confirmed_at = e.confirmed_at().map_err(fail)?;
@@ -889,26 +1061,34 @@ impl Service {
 
     /// 在條件成立時 fast-forward 本機分支。
     pub fn pull(&self, repo: &Path) -> Res<PullOutcome> {
-        self.with_engine(repo, |e| e.pull())
+        let _lock = self.lock()?;
+        self.trust_sync_quiet(true, false);
+        self.engine_run(repo, |e| e.pull().map_err(sync_fail))
     }
 
     /// 同 [`Self::pull`]，另回傳逐 ref 明細（D18）。
     pub fn pull_report(&self, repo: &Path) -> Res<PullReport> {
-        self.with_engine(repo, |e| e.pull_report())
+        let _lock = self.lock()?;
+        self.trust_sync_quiet(true, false);
+        self.engine_run(repo, |e| e.pull_report().map_err(sync_fail))
     }
 
     /// 發布本機已提交的新版本；`allow_dirty` 表示使用者已確認只同步已提交內容。
     /// 發布前先檢查保管庫可見性（S09）。
     pub fn push(&self, repo: &Path, allow_dirty: bool) -> Res<PushOutcome> {
         let _lock = self.lock()?;
+        self.begin_publishing();
         self.ensure_storage_private()?;
+        self.trust_sync_before_publish()?;
         self.engine_run(repo, |e| e.push(allow_dirty).map_err(sync_fail))
     }
 
     /// 同 [`Self::push`]，另回傳逐 ref 明細（D18）。
     pub fn push_report(&self, repo: &Path, allow_dirty: bool) -> Res<PushReport> {
         let _lock = self.lock()?;
+        self.begin_publishing();
         self.ensure_storage_private()?;
+        self.trust_sync_before_publish()?;
         self.engine_run(repo, |e| e.push_report(allow_dirty).map_err(sync_fail))
     }
 
@@ -921,6 +1101,7 @@ impl Service {
     /// `branch` 為還原後 checkout 的分支；manifest 的全部 ref 併入本機 allowlist（D18 決定 9）。
     pub fn restore(&self, project_id: &str, repo: &Path, branch: &str) -> Res<PullOutcome> {
         let _lock = self.lock()?;
+        self.trust_sync_quiet(true, false);
         let repo = normalize(repo)?;
         let (cfg, storage, device, trust) = self.engine_parts()?;
         let sid = Self::storage_id(&cfg)?;
@@ -985,6 +1166,7 @@ impl Service {
         allow_dirty: bool,
     ) -> Res<BatchPlan> {
         let _lock = self.lock()?;
+        self.trust_sync_quiet(false, false);
         let mut items = vec![];
         for (repo, project_id) in self.batch_targets(repos)? {
             let action = match &project_id {
@@ -1015,8 +1197,12 @@ impl Service {
         on_event: &mut dyn FnMut(&BatchEvent),
     ) -> Res<BatchResult> {
         let _lock = self.lock()?;
+        self.begin_publishing();
         if kind == BatchKind::Push {
             self.ensure_storage_private()?;
+            self.trust_sync_before_publish()?;
+        } else {
+            self.trust_sync_quiet(true, false);
         }
         let targets = self.batch_targets(repos)?;
         let total = targets.len();
@@ -1069,6 +1255,9 @@ impl Service {
             kind,
             items,
             all_ok,
+            trust_published: self
+                .trust_published
+                .load(std::sync::atomic::Ordering::SeqCst),
         })
     }
 
@@ -1078,6 +1267,7 @@ impl Service {
     /// `repos` 為空時為全部已登記專案。整批只取一次鎖；單一專案出錯不中止其餘。
     pub fn rotation_overview(&self, repos: &[PathBuf]) -> Res<Vec<RotationItem>> {
         let _lock = self.lock()?;
+        self.trust_sync_quiet(false, false);
         let mut out = vec![];
         for (repo, project_id) in self.batch_targets(repos)? {
             let (state, publishes_local, blocked) = match &project_id {
@@ -1122,7 +1312,19 @@ impl Service {
         on_event: &mut dyn FnMut(&BatchEvent),
     ) -> Res<BatchResult> {
         let _lock = self.lock()?;
+        self.begin_publishing();
         self.ensure_storage_private()?;
+        self.trust_sync_before_publish()?;
+        self.rotate_locked(repos, allow_dirty, on_event)
+    }
+
+    /// [`Self::rotate`] 的逐專案輪替；呼叫端須已持有鎖並已檢查保管庫可見性。
+    pub(crate) fn rotate_locked(
+        &self,
+        repos: &[PathBuf],
+        allow_dirty: bool,
+        on_event: &mut dyn FnMut(&BatchEvent),
+    ) -> Res<BatchResult> {
         let targets = self.batch_targets(repos)?;
         let total = targets.len();
         let mut items = vec![];
@@ -1171,6 +1373,9 @@ impl Service {
             kind: BatchKind::Push,
             items,
             all_ok,
+            trust_published: self
+                .trust_published
+                .load(std::sync::atomic::Ordering::SeqCst),
         })
     }
 
@@ -1178,6 +1383,11 @@ impl Service {
     /// （取自本機 journal 信任點；沒有信任點的專案不列）。不連網；只含公開資訊。
     pub fn trust_export(&self) -> Res<TrustExport> {
         let _lock = self.lock()?;
+        self.trust_export_locked()
+    }
+
+    /// 同 [`Self::trust_export`]，呼叫端須已持有鎖。
+    pub(crate) fn trust_export_locked(&self) -> Res<TrustExport> {
         let cfg = self.load_config()?;
         let j = self.journal()?;
         let storage_url = match &cfg.storage_id {

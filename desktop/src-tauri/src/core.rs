@@ -4,8 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
-use amagi_app_service::dto::{ProjectDto, PullReportDto, PushReportDto, StatusViewDto};
-use amagi_app_service::{Service, ServiceError};
+use amagi_app_service::dto::{
+    BatchResultDto, InviteCreatedDto, ProjectDto, PullReportDto, PullResult, PushReportDto,
+    StatusViewDto, TrustNoticeDto,
+};
+use amagi_app_service::{
+    AvailableProjects, InviteCancelled, InviteInfo, Joined, Service, ServiceError,
+};
 use serde::Serialize;
 
 /// 錯誤種類；前端依此決定呈現方式，不比對訊息字串。
@@ -134,10 +139,177 @@ pub fn project_add(svc: &Service, repo: &str, branch: &str) -> CmdResult<Project
 
 /// 發布本機已提交的新版本。`allow_dirty` 須由使用者明確確認後才為真。
 pub fn push(svc: &Service, repo: &str, allow_dirty: bool) -> CmdResult<PushReportDto> {
-    Ok(svc.push_report(&repo_path(repo)?, allow_dirty)?.into())
+    let result = svc.push_report(&repo_path(repo)?, allow_dirty);
+    // Push 被拒或出錯時，先前待發布的信任清單檔也可能已發布；如實帶給畫面（r1 審查 R7、r2 審查 F6）
+    let trust_published = svc.take_trust_published();
+    match result {
+        Ok(r) => {
+            let mut report: PushReportDto = r.into();
+            report.trust_published = trust_published;
+            Ok(report)
+        }
+        Err(e) => Err(with_trust_note(e.into(), trust_published)),
+    }
 }
+
+/// 出錯前已另外發布了本機的信任清單檔：接在錯誤訊息後面交代。
+fn with_trust_note(mut e: CmdError, trust_published: bool) -> CmdError {
+    if trust_published {
+        e.message.push_str(TRUST_PUBLISHED_NOTE);
+    }
+    e
+}
+
+/// 見 [`with_trust_note`]。
+pub const TRUST_PUBLISHED_NOTE: &str =
+    "（另已發布這台電腦的信任清單，讓其他電腦得知可信清單；與這次操作的結果無關）";
 
 /// 條件成立時 fast-forward 本機分支；不合併、不覆寫。
 pub fn pull(svc: &Service, repo: &str) -> CmdResult<PullReportDto> {
     Ok(svc.pull_report(&repo_path(repo)?)?.into())
+}
+
+// ───────────── 第一次設定：初始化、保管庫、以邀請碼加入（D21） ─────────────
+
+/// 去掉前後空白；空字串以 `message` 回報為輸入錯誤。
+fn required<'a>(value: &'a str, message: &str) -> CmdResult<&'a str> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Err(invalid(message));
+    }
+    Ok(v)
+}
+
+/// 初始化結果：顯示實際採用的 Git，讓使用者確認。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InitDone {
+    pub git_path: String,
+    pub git_version: String,
+}
+
+/// 第一台電腦：產生裝置金鑰、建立資料庫。Git 從 PATH 尋找。不覆蓋既有設定與金鑰。
+pub fn init(svc: &Service) -> CmdResult<InitDone> {
+    let i = svc.init(None)?;
+    Ok(InitDone {
+        git_path: i.git_path.display().to_string(),
+        git_version: i.git_version,
+    })
+}
+
+/// 設定保管庫位址（不連網；位址不得含帳密）。
+pub fn storage_add(svc: &Service, url: &str) -> CmdResult<()> {
+    svc.storage_add(required(url, "請輸入保管庫位址")?)?;
+    Ok(())
+}
+
+/// 以保管庫位址＋邀請碼加入（全新的資料目錄）。失敗時不留下半初始化的狀態。
+pub fn join(svc: &Service, storage_url: &str, code: &str) -> CmdResult<Joined> {
+    let url = required(storage_url, "請輸入保管庫位址")?;
+    let code = required(code, "請輸入邀請碼")?;
+    Ok(svc.join(url, code, None)?)
+}
+
+// ───────────── 邀請新電腦（D21） ─────────────
+
+/// 建立邀請並回傳邀請碼（只回傳這一次）。`allow_dirty` 須由使用者在畫面上確認
+/// 「有未提交變更的專案只同步已提交內容」後才為真。
+pub fn invite_create(svc: &Service, allow_dirty: bool) -> CmdResult<InviteCreatedDto> {
+    Ok(svc.invite(allow_dirty, &mut |_| {})?.into())
+}
+
+/// 本機發出、尚未結束的邀請（不連網）。
+pub fn invites(svc: &Service) -> CmdResult<Vec<InviteInfo>> {
+    Ok(svc.invites()?)
+}
+
+pub fn invite_cancel(svc: &Service, id: &str) -> CmdResult<InviteCancelled> {
+    Ok(svc.invite_cancel(required(id, "缺少邀請識別碼")?)?)
+}
+
+// ───────────── 可取回的專案（D21） ─────────────
+
+/// 保管庫內本機解得開的專案（連網；不發布）。
+pub fn available_projects(svc: &Service) -> CmdResult<AvailableProjects> {
+    Ok(svc.available_projects()?)
+}
+
+/// 取回結果：已登記的專案與實際的結果（是否建立分支由 `result` 判斷，不以「沒有錯誤」代替）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Restored {
+    pub project: ProjectDto,
+    pub result: PullResult,
+}
+
+/// 把保管庫內的專案取回到不存在或空的資料夾，並登記在本機。
+pub fn restore(svc: &Service, project_id: &str, repo: &str, branch: &str) -> CmdResult<Restored> {
+    let project_id = required(project_id, "缺少專案 ID")?;
+    let branch = required(branch, "請選擇要取回的分支")?;
+    let path = repo_path(repo)?;
+    let result = svc.restore(project_id, &path, branch)?;
+    let project = svc
+        .projects()?
+        .into_iter()
+        .find(|p| p.project_id == project_id)
+        .ok_or_else(|| CmdError {
+            kind: ErrorKind::Failed,
+            message: "取回後找不到專案登記，請重新整理確認目前狀態".to_string(),
+        })?;
+    Ok(Restored {
+        project: project.into(),
+        result: result.into(),
+    })
+}
+
+/// 接上結果：已登記的專案，以及接上後補查狀態失敗時的說明（r5 審查 I1）。
+/// 畫面之後會再查一次狀態，那次可能成功；補查失敗的原因只有這裡帶得到，不可丟掉。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attached {
+    pub project: ProjectDto,
+    pub status_note: Option<String>,
+}
+
+/// 把這台電腦上既有的 clone 接上保管庫裡的同一專案（沿用同一個專案 ID 與已發布的全部分支；不改工作區）。
+/// 接上後由畫面顯示狀態，需要時再按 Pull 與保管庫對齊。
+pub fn attach(svc: &Service, project_id: &str, repo: &str, branch: &str) -> CmdResult<Attached> {
+    let project_id = required(project_id, "缺少專案 ID")?;
+    let branch = required(branch, "請選擇要同步的分支")?;
+    let path = repo_path(repo)?;
+    if !path.join(".git").exists() {
+        return Err(invalid(
+            "找不到 Git 專案：「接上既有資料夾」要選已經 clone 好的資料夾；若這台還沒有這個專案，請改按「取回」",
+        ));
+    }
+    let added = svc.project_attach(project_id, &path, branch)?;
+    Ok(Attached {
+        project: ProjectDto {
+            project_id: added.project_id,
+            repo: added.repo.display().to_string(),
+            branches: added.branches,
+            tags: added.tags,
+        },
+        status_note: added.status_note,
+    })
+}
+
+/// 重新加密（輪替）單一專案：發布加密給目前可信清單的完整版本。`allow_dirty` 同 [`push`]。
+pub fn rotate(svc: &Service, repo: &str, allow_dirty: bool) -> CmdResult<BatchResultDto> {
+    let result = svc.rotate(&[repo_path(repo)?], allow_dirty, &mut |_| {});
+    // 成功時「另外發布了信任清單」已在結果裡；出錯時接在錯誤訊息後面
+    let trust_published = svc.take_trust_published();
+    match result {
+        Ok(r) => Ok(r.into()),
+        Err(e) => Err(with_trust_note(e.into(), trust_published)),
+    }
+}
+
+// ───────────── 信任名單變動通知（D21） ─────────────
+
+/// 尚未查看的通知（舊到新；不連網）。
+pub fn trust_notices(svc: &Service) -> CmdResult<Vec<TrustNoticeDto>> {
+    Ok(svc.trust_notices()?.into_iter().map(Into::into).collect())
+}
+
+/// 把編號到 `up_to_event_id` 為止的通知標示為已查看；回傳筆數。
+pub fn trust_notices_ack(svc: &Service, up_to_event_id: i64) -> CmdResult<usize> {
+    Ok(svc.trust_notices_ack(up_to_event_id)?)
 }

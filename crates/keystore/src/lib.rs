@@ -8,8 +8,16 @@
 //! - 信任清單檔（D20）：[`KeyStore::sign_trust_bundle`] 以本機裝置金鑰簽署完整可信清單（只含公開資訊）；
 //!   [`KeyStore::plan_trust_import`] 只計算匯入後的清單、不寫入，[`KeyStore::apply_trust`] 才寫入。
 //!   匯入採「新增合併＋撤銷聯集」：只會新增成員與撤銷，清單缺席不等於移除（D20 修訂）。
+//! - 邀請（D21）：[`KeyStore::init_device_from_secret`] 讓新裝置以邀請包內的金鑰初始化；
+//!   本機發出的邀請紀錄見 [`invites`] 模組（`invites.dpapi`）。新電腦加入時，領取完成前的內容暫存於
+//!   `join.dpapi`（見 [`join`] 模組），領取確認後才以 [`KeyStore::adopt_device`] 寫成正式的金鑰與可信清單。
 
 mod dpapi;
+mod invites;
+mod join;
+
+pub use invites::{InviteRecord, PendingInvite};
+pub use join::PendingJoin;
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +64,8 @@ pub enum KeyStoreError {
     KeyMismatch(String),
     #[error("格式錯誤：{0}")]
     Format(String),
+    #[error("找不到這筆邀請紀錄")]
+    UnknownInvite,
     #[error(transparent)]
     Crypto(#[from] amagi_crypto::CryptoError),
 }
@@ -132,10 +142,15 @@ impl KeyStore {
 
     /// 產生本機裝置金鑰並建立只含自己的可信清單。已存在則拒絕，不覆蓋。
     pub fn init_device(&self) -> Res<DevicePublic> {
+        self.init_device_from_secret(&DeviceSecret::generate())
+    }
+
+    /// 以既有的祕密金鑰初始化本機（D21：新裝置使用邀請包內、由邀請端產生的金鑰）。
+    /// 可信清單一開始只含自己；已存在任何金鑰或可信清單則拒絕，不覆蓋。
+    pub fn init_device_from_secret(&self, secret: &DeviceSecret) -> Res<DevicePublic> {
         if self.is_initialized() || self.path(TRUST_FILE).exists() {
             return Err(KeyStoreError::AlreadyInitialized);
         }
-        let secret = DeviceSecret::generate();
         let public = secret.public();
         self.write_protected(DEVICE_FILE, secret.to_secret_string().as_bytes())?;
         self.save_trust(&TrustConfig {
@@ -189,6 +204,23 @@ impl KeyStore {
         self.save_trust(&t)
     }
 
+    /// 以邀請包內的金鑰與已算好的可信清單正式啟用本機（D21，r1 審查 R2）。可重複執行：
+    /// 金鑰檔已存在且是同一把即沿用，再整檔寫入可信清單——上次若只寫成金鑰、可信清單沒寫成，這次會補上。
+    /// 已有另一把金鑰，或只有可信清單而沒有金鑰（來源不明）時拒絕，不覆蓋。
+    pub fn adopt_device(&self, secret: &DeviceSecret, trust: &TrustConfig) -> Res<()> {
+        if self.is_initialized() {
+            if self.load_device()?.public() != secret.public() {
+                return Err(KeyStoreError::AlreadyInitialized);
+            }
+        } else {
+            if self.path(TRUST_FILE).exists() {
+                return Err(KeyStoreError::AlreadyInitialized);
+            }
+            self.write_protected(DEVICE_FILE, secret.to_secret_string().as_bytes())?;
+        }
+        self.apply_trust(trust)
+    }
+
     /// 撤銷：之後的發布不再加密給該裝置，也不再接受其新簽章；裝置公鑰移入 `revoked`，
     /// 只用來驗證本機已接受過的歷史版本（D16）。撤銷前已取得的舊密文無法追回。
     pub fn revoke_device(&self, device_id: &str) -> Res<()> {
@@ -201,12 +233,54 @@ impl KeyStore {
             let d = t.devices.remove(pos);
             t.revoked.push(d);
         } else if let Some(pos) = t.recovery.iter().position(|d| d.device_id == device_id) {
-            // 復原金鑰不簽章，撤銷後不需保留
-            t.recovery.remove(pos);
+            // 復原金鑰不簽章，但仍須留下撤銷記號（r1 審查 R3）：信任名單會自動同步，若不留記號，
+            // 其他裝置較舊的清單會在合併時把它加回來
+            let d = t.recovery.remove(pos);
+            t.revoked.push(d);
         } else {
             return Err(KeyStoreError::UnknownDevice);
         }
         self.save_trust(&t)
+    }
+
+    /// 一次寫入多筆撤銷（D21，r1 審查 R3：信任名單同步時「撤銷先於新增」）。
+    /// - 本機仍信任（裝置或復原金鑰）且公鑰相同者：移入 `revoked`，其 device_id 列入回傳值；
+    /// - 本機還不認得者：直接留下撤銷記號，之後任何清單都無法把它加進來；
+    /// - 本機自己、已撤銷者、同一 device_id 但公鑰不同者：略過（後者交由匯入檢查回報）。
+    pub fn add_revocations(&self, list: &[DevicePublic]) -> Res<Vec<String>> {
+        let me = self.load_device()?;
+        let mut t = self.load_trust()?;
+        let mut moved = vec![];
+        let mut dirty = false;
+        for d in list {
+            d.parse_keys()?;
+            if d.device_id == me.device_id() || t.revoked.iter().any(|r| r.device_id == d.device_id)
+            {
+                continue;
+            }
+            if let Some(pos) = t.devices.iter().position(|x| x.device_id == d.device_id) {
+                if t.devices[pos] != *d {
+                    continue;
+                }
+                let x = t.devices.remove(pos);
+                t.revoked.push(x);
+                moved.push(d.device_id.clone());
+            } else if let Some(pos) = t.recovery.iter().position(|x| x.device_id == d.device_id) {
+                if t.recovery[pos] != *d {
+                    continue;
+                }
+                let x = t.recovery.remove(pos);
+                t.revoked.push(x);
+                moved.push(d.device_id.clone());
+            } else {
+                t.revoked.push(d.clone());
+            }
+            dirty = true;
+        }
+        if dirty {
+            self.save_trust(&t)?;
+        }
+        Ok(moved)
     }
 
     /// 以本機裝置金鑰簽署信任清單檔（D20）：完整可信清單＋保管庫 URL＋各專案錨點。只含公開資訊。
@@ -250,6 +324,17 @@ impl KeyStore {
     ) -> Res<TrustConfig> {
         let me = self.load_device()?.public();
         let local = self.load_trust()?;
+        Self::plan_trust_merge(me, local, bundle, confirmed_fingerprint)
+    }
+
+    /// 同 [`Self::plan_trust_import`]，但以呼叫端提供的本機身分與可信清單計算，不讀寫任何檔案。
+    /// 供尚未寫入金鑰的新電腦在加入前先完成全部檢查（D21，r1 審查 R2）。
+    pub fn plan_trust_merge(
+        me: DevicePublic,
+        local: TrustConfig,
+        bundle: &VerifiedTrustBundle,
+        confirmed_fingerprint: Option<&str>,
+    ) -> Res<TrustConfig> {
         let b = bundle.payload();
         let signer = &b.signer;
         if local

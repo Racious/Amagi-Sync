@@ -493,6 +493,9 @@ fn t07_batch_result_follows_reality_when_state_changes_after_plan() {
     // 計畫之後，另一裝置搶先發布
     t.commit(&ra, "a.txt", b"a\n");
     a.push(&ra, false).unwrap();
+    // D21：發布類操作會先發布本機尚未發布的信任清單檔（與專案內容無關）；先讓 B 發布完，
+    // 下面才能以 commit 數確認「被拒的 Push 沒有發布任何東西」
+    b.trust_sync().unwrap();
     let commits = t.remote_commits();
     let r = b
         .batch_run(

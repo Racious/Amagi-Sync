@@ -30,9 +30,9 @@ use std::path::{Path, PathBuf};
 
 use amagi_crypto::{
     check_follows, check_refs_follow, decrypt_bytes_checked, decrypt_stream, encrypt_bytes,
-    encrypt_stream, open, seal, AgeRecipient, CryptoError, DevicePublic, DeviceSecret,
-    ManifestPayload, ObjectEntry, ObjectKind, VerifiedManifest, VerifyingKey, MAX_MANIFEST_BYTES,
-    SCHEMA_VERSION,
+    encrypt_stream, is_display_name, open, seal, AgeRecipient, CryptoError, DevicePublic,
+    DeviceSecret, ManifestPayload, ObjectEntry, ObjectKind, VerifiedManifest, VerifyingKey,
+    MAX_MANIFEST_BYTES, SCHEMA_VERSION,
 };
 use amagi_git_adapter::{validate_branch_name, Git, GitError};
 use amagi_journal::{
@@ -441,6 +441,17 @@ pub struct Engine<'a, S: StorageProvider> {
     before_publish: Option<Hook<'a>>,
     before_ref_update: Option<Hook<'a>>,
     after_ref_update: Option<Hook<'a>>,
+    /// 這個引擎實際寫入專案 repo、留在那裡的 ref（依寫入順序；D21 r4 審查 H1、r5 審查 I4）
+    isolated_writes: Vec<RefWrite>,
+}
+
+/// 引擎寫入專案 repo 的一筆隔離 ref：名稱、寫入的值、寫入前的值（`None`＝原本不存在）。
+/// 供呼叫端只還原自己寫的東西（接上既有資料夾驗證不過時；D21 r4 審查 H1）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefWrite {
+    pub name: String,
+    pub new: String,
+    pub old: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -448,6 +459,12 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+/// 專案顯示名稱（D21）：本機 repo 的資料夾名；不符合顯示名稱規則時不帶名稱。
+fn folder_name(repo_path: &str) -> Option<String> {
+    let n = Path::new(repo_path).file_name()?.to_str()?.to_string();
+    is_display_name(&n).then_some(n)
 }
 
 fn random_hex32() -> String {
@@ -597,7 +614,15 @@ impl<'a, S: StorageProvider> Engine<'a, S> {
             before_publish: None,
             before_ref_update: None,
             after_ref_update: None,
+            isolated_writes: vec![],
         })
+    }
+
+    /// 這個引擎到目前為止寫入且留在專案 repo 的 ref，依寫入順序：成功寫入的隔離 ref
+    /// （`refs/remotes/amagi/*`、`refs/amagi/tags/*`），以及清除失敗的一次性 ref（`refs/amagi/incoming/*`，
+    /// 寫入前恆不存在；r5 審查 I4）。同一個 ref 寫入多次會有多筆。
+    pub fn isolated_ref_writes(&self) -> &[RefWrite] {
+        &self.isolated_writes
     }
 
     /// 測試用：第一次計畫完成、推送之前呼叫（重現競態）。
@@ -961,15 +986,32 @@ impl<'a, S: StorageProvider> Engine<'a, S> {
                 }
             }
         }
-        for (iso, sha, cur) in &writes {
-            self.repo.update_ref_cas(iso, sha, cur.as_deref())?;
+        for (iso, sha, cur) in writes {
+            self.repo.update_ref_cas(&iso, &sha, cur.as_deref())?;
+            self.isolated_writes.push(RefWrite {
+                name: iso,
+                new: sha,
+                old: cur,
+            });
         }
-        self.journal.record_trust(
-            &self.project.project_id,
-            payload.generation,
-            m.digest(),
-            &head,
-        )?;
+        if first_trust {
+            // D20：首次信任的來源（經錨點或 TOFU），只記第一次。與信任點同一筆交易寫入：分開寫時中途失敗，
+            // 之後就不再是首次，來源永遠補不回（r5 審查 I3）
+            self.journal.record_trust_first(
+                &self.project.project_id,
+                payload.generation,
+                m.digest(),
+                &head,
+                via_anchor,
+            )?;
+        } else {
+            self.journal.record_trust(
+                &self.project.project_id,
+                payload.generation,
+                m.digest(),
+                &head,
+            )?;
+        }
         // D19：完整驗證並記錄信任點之後，才更新「最後確認的已發布狀態」（只供顯示）。
         // Push 成功後的讀回確認也走這裡，所以發布成功即前進。
         self.journal.record_published(
@@ -978,11 +1020,6 @@ impl<'a, S: StorageProvider> Engine<'a, S> {
             &head,
             &payload.target_refs,
         )?;
-        if first_trust {
-            // D20：首次信任的來源（經錨點或 TOFU），只記第一次
-            self.journal
-                .record_first_trust(&self.project.project_id, via_anchor)?;
-        }
         let head_ref = self.repo.head_ref()?;
         let primary = bref(&self.primary_branch(head_ref.as_deref()));
         Ok(Fetched {
@@ -995,7 +1032,7 @@ impl<'a, S: StorageProvider> Engine<'a, S> {
     }
 
     /// 驗密文 → 解密到隔離暫存 → 驗明文 → 比對 bundle 標頭 → bundle verify → fetch 到一次性 ref → 確認物件。
-    fn apply_object(&self, head: &str, obj: &ObjectEntry) -> Res<()> {
+    fn apply_object(&mut self, head: &str, obj: &ObjectEntry) -> Res<()> {
         for p in &obj.prerequisites {
             if !self.repo.commit_exists(p)? {
                 return Err(SyncError::MissingPrerequisite(p.clone()));
@@ -1081,8 +1118,22 @@ impl<'a, S: StorageProvider> Engine<'a, S> {
             }
             Ok(())
         })();
-        for (inc, _, _) in &incoming {
-            let _ = self.repo.delete_ref(inc);
+        // 一次性 ref 帶預期值清除；刪不掉的不吞掉，記入寫入紀錄，交給呼叫端再試或列名（r5 審查 I4）。
+        // 這個資料夾若沒有正式登記（例如接錯資料夾），啟動恢復不會清它
+        // 預期值取目前的值（bundle 與 manifest 不符時，一次性 ref 指向的不是宣告值，仍是本次寫的）
+        for (inc, _, sha) in &incoming {
+            let cur = match self.repo.ref_raw(inc) {
+                Ok(None) => continue,
+                Ok(Some(c)) => c,
+                Err(_) => (*sha).clone(),
+            };
+            if self.repo.delete_ref_cas(inc, &cur).is_err() {
+                self.isolated_writes.push(RefWrite {
+                    name: inc.clone(),
+                    new: cur,
+                    old: None,
+                });
+            }
         }
         r
     }
@@ -1658,6 +1709,11 @@ impl<'a, S: StorageProvider> Engine<'a, S> {
             device_id: self.device.device_id().to_string(),
             operation_id: op.to_string(),
             created_at: now_secs(),
+            // 沿用上一代的名稱：各裝置的資料夾名可能不同，避免每次發布互相改名；
+            // 上一代沒有名稱（首次發布，或由舊版程式發布）時取本機的資料夾名
+            project_name: prev
+                .and_then(|m| m.payload().project_name.clone())
+                .or_else(|| folder_name(&self.project.repo_path)),
         };
         let (envelope, _digest) =
             seal(&payload, self.device.device_id(), self.device.signing_key())?;

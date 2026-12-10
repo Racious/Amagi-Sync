@@ -67,6 +67,31 @@
 - **D12 第二點現況**：manifest 只列最近一份 checkpoint 及其後的增量——已實作（`sync-core` 計畫發布時 checkpoint 以空清單起算、增量沿用前一代物件清單；`crypto` 的 `validate` 要求第一個物件為 Full、Full 只能在第一個）。
 - **保管庫 Private 驗證（S09；M2 步驟 5 縮減版）**：`app-service` 的 `visibility` 模組判讀保管庫 URL（本機路徑／GitHub／其他），`Service::storage_visibility()` 回 `Local`／`Private`／`Public`／`Unconfirmed(原因)`。GitHub 以可注入的 `VisibilityProbe`（預設 `GitHubApiProbe`：`ureq`＋rustls，未登入 GET `https://api.github.com/repos/<owner>/<repo>`，逾時 10 秒、只帶 User-Agent `amagi-sync`、不跟隨轉址、不用 proxy 環境變數）查詢；404 時以 `GitStorage::check_remote_access()`（同一鏡像、同一 URL、沿用使用者 Git 認證的 `ls-remote`，經既有 Git 執行層與遮罩）確認。`push`／`push_report`／`batch_run(push)`／`rotate` 在取鎖後、呼叫引擎前檢查一次，非 `Local`／`Private` 即回 `ServiceError::StorageNotPrivate`；Fetch／Pull／status 不檢查。不快取、不需 GitHub token。CLI `storage check`；被擋 exit 1。
 
+### 邀請碼、信任名單自動同步、專案探索（D21；2026-12-09 已實作，交叉審查 r1–r5 已修正）
+- **保管庫路徑**（`storage-git` allowlist 新增兩類）：`trust/<裝置 UUID>.age`（各裝置的信任清單檔）、`invites/<32 hex>.age`（邀請包）。`GitStorage::list(head)` 列出 head 下合法路徑與 blob ID；`prepare_changes(base, files, remove)` 可在同一個 commit 內新增與刪除（刪除以 `update-index --index-info` 的 mode 0 表達，適用 bare 鏡像），tree 與 base 相同時回 `NoChange`。
+- **邀請碼**（`crypto::invite`）：`InviteCode`（15 位元組隨機祕密＋檢查字元；不實作 Debug／Display）、`invite_id()`（網域前綴 SHA-256 取 32 hex，作為保管庫檔名）、`seal_invite`／`open_invite`（age scrypt，工作因子 2^15、解密上限 2^18；內容為版本、新裝置祕密金鑰、信任清單檔原始位元組、建立與到期時間；上限 2 MiB）。錯碼、竄改、非 scrypt 格式、過大一律為 `BadInvite`；到期為 `InviteExpired`。包內信任清單的簽章由服務層驗證。
+- **邀請端的暫存**（`keystore::invites`，`invites.dpapi`）：`invite_begin` 產生新裝置金鑰與邀請碼並把裝置加入可信清單（已有未發布的紀錄則沿用；其裝置已被撤銷則丟棄改建）；`invite_confirm` 在發布成功後清除祕密與邀請碼，只留公開資訊與到期時間；`invite_remove`；`invite_request_cancel`（r2）在紀錄上登記「已要求取消」（`cancel_requested`），同步時據此刪除邀請包。加入端的暫存（`keystore::join`）另記 `attempted`（已送出過領取），以及 r3 起的 `attempt_head`、`attempted_at`（最近一次送出時的保管庫版本與時間）。
+- **服務層**（`app-service::invite`）：
+  - `invite`：取鎖 → 發布前把關 `trust_sync_gate`（r3 起與 Push 相同：同步出錯、未確認 Private、連不上、保管庫持續更新皆中止）→ `invite_begin` → 輪替全部專案（逐專案結果回報，不因個別失敗中止）→ 匯出含輪替後錨點的信任清單 → `seal_invite` → 邀請包與本機信任清單檔**同一個 commit** 發布（遠端同時前進時重試 3 次）→ `invite_confirm` → 回傳邀請碼。
+  - `join`（r1 審查後重寫，分三段；每段可重複執行）：
+    1. **檢查**（`stage_join`，不寫入設定）：解析邀請碼與位址 → 取得邀請包、解密、驗簽 → 確認清單列有新裝置、包內簽署的保管庫位址與輸入相同 → 以純函式 `KeyStore::plan_trust_merge` 算出加入後的可信清單 → 檢查錨點 → 以新裝置金鑰簽署自己的信任清單檔並加密（領取時要發布的位元組，之後固定不變）。全部通過才把結果存成加入紀錄（`keystore::join`，`join.dpapi`）；失敗則清掉這次建立的鏡像，不留痕跡。
+    2. **領取**（`claim_invite`）：取得 head → 保管庫已有 `trust/<新裝置>.age`：位元組與本機那份相同＝先前已領取成功，不同＝被另一台電腦領走（這次加入作廢並清除暫存）→ 邀請包已不在或已過期＝作廢 → 確認保管庫為 Private → 以 head 為條件，在同一個 commit 內刪除邀請包並發布自己的信任清單檔；被拒則重新判斷（至多 3 次）。每次送出前先在加入紀錄記下 `attempted`（r2）與送出時的保管庫版本、時間（r3），是否逾期以每次嘗試當下的時間判斷。r3 起所有放棄路徑（清單檔不在、邀請包不見、逾期）先以 `claim_may_land` 判定：保管庫仍是送出時的版本、且送出未滿 `CLAIM_SETTLE_SECS`（600 秒）＝那次發布可能還會生效，回報「尚未確定」並保留紀錄。離線、未確認 Private、結果不明都回報「尚未完成加入」，加入紀錄保留、資料目錄維持未初始化。
+    3. **啟用**（`activate_join`）：`adopt_device`（寫入金鑰與可信清單；已寫過相同金鑰則沿用）→ 保管庫登記（同一位址已有登記則沿用）→ 錨點 → **最後**才寫設定檔 → 清除加入紀錄（清除失敗不影響加入；殘留者由之後的信任同步清掉）→ 信任同步。設定檔寫成之前，所有一般入口都視為未初始化。
+    - 已初始化的資料目錄拒絕套用邀請；已領取未完成的加入不可改走「第一台電腦」或換另一組邀請（那把金鑰已被其他裝置信任）。曾送出領取、結果未確認者（r2，`drop_unfinished_join`）先以 `claim_state` 向保管庫核對：保管庫裡這台裝置的信任清單檔與本機準備發布的位元組相同＝已領取（改記為已領取並拒絕丟棄）；確認沒有＝作廢（r3：清單檔不在但 `claim_may_land` 成立者視為無法確認）；無法確認＝保留並回錯。從未送出領取者直接作廢。
+  - `invite_cancel`（r2 改寫，r3、r4 調整；結果另帶 `revoked`＝回傳當下本機是否已撤銷該裝置，`unannounced` 表示「還無法確認其他電腦已得知」）：先以 `invite_request_cancel` 登記取消，再執行信任同步。同步會把邀請包的刪除放進同一次發布；**發布成功（邀請包確定刪除）之後**才撤銷替它產生的裝置、結案，並重走一輪完整同步發布本機的信任清單檔。每次同步後依本機現況判定（同步出錯也一樣）：已被使用 → 拒絕取消並提示改用撤銷；紀錄仍在（連不上、未確認 Private、遠端持續更新）→ `pending`（原因），裝置此時**尚未撤銷**，之後的任何一次發布類同步自動完成；紀錄已結案且已撤銷 → 完成，撤銷尚未發布出去時另帶 `unannounced`（原因）。結果另帶 `trust_published`。r5 起：紀錄已結案時以 journal 最後一筆邀請結案事件（`InviteUsed`／`InviteCancelled`／`InviteExpired`）判定是否被領取；已被領取且本機已撤銷時不再提示撤銷；`pending` 只代表本機紀錄還在，介面不斷言邀請包仍在保管庫。測試用掛鉤 `Service::with_tidy_fault` 在每輪整理邀請後呼叫，可讓該次同步出錯。
+  - `invite` 的發布（`publish_invite`）每次嘗試前重新確認保管庫為 Private；信任同步回報未確認 Private 時不建立邀請。
+- **信任名單同步**（`app-service::trust_sync`）：`trust_sync_locked(force, may_publish)`，每輪由 `trust_sync_round` 執行「取得 head → 匯入 → 整理邀請 → 發布」；r3 起收尾撤銷了裝置時重走一輪（至多 `SYNC_ROUNDS`＝3 輪，仍未收斂即延後並標 `remote_moved`），發布成功時先設 `trust_published` 記號再寫 journal。讀取類接線為 `(false,false)`（狀態、計畫、輪替預告；30 秒節流）或 `(true,false)`（Pull、取回、可取回清單）；發布類為 `(true,true)`（Push、輪替、撤銷、邀請、手動同步），且在 Private 檢查之後。同步失敗不影響操作本身（`trust_sync_quiet` 記下最後一次錯誤）。已處理的檔案以 blob ID 記在 journal（`trust_files`），「簽署者尚未受信任」不記錄，待日後受信任時再處理。順帶整理邀請（`tidy_invites`）：已使用（移除紀錄＋通知）；逾期或已要求取消者，邀請包還在保管庫時只把刪除排入這次發布，發布成功後（`finish`）才撤銷裝置、結案並通知；邀請包已不在者直接撤銷結案。讀取類同步不發布，因此只會處理「已使用」與「邀請包已不在」。
+  - **撤銷先於新增**（`apply_revocations_first`）：處理一批待匯入的檔案前，先在記憶體求固定點——「可信簽署者」＝本機仍可信的裝置＋它們的清單所列的裝置（扣掉已撤銷者），「撤銷」＝本機已撤銷者＋可信簽署者所列的撤銷；有新撤銷就重算——再以 `KeyStore::add_revocations` 一次套用。之後逐檔匯入時，已撤銷的簽署者一律略過。一份清單要被採計（`acceptable`，r2）須與正式合併的身分判定一致：簽署者的裝置 ID **與金鑰**都與可信裝置相符，且清單所列每一筆都不與已知金鑰（本機可信清單、復原金鑰、已撤銷、本機自己，以及已採計清單所列者）矛盾。同一批裡曾被採計的撤銷不因簽署者稍後被撤銷而收回。
+  - **邀請是否已被使用**（`invite_claimed`，r2 改寫）：`trust/<替邀請產生的裝置>.age` 存在、本機解得開、且簽署者就是該裝置（裝置 ID 與金鑰皆符）。直接驗證保管庫裡的檔案，不看 journal 是否記錄為已採用。成立即移除邀請紀錄並通知（即使已過期或已要求取消也不撤銷）。
+  - **發布類操作前**改用 `trust_sync_before_publish`（r2 收緊；r3 抽出共用的 `trust_sync_gate(stop, short)`，`invite` 亦用之）：必須取得有效的同步結果才放行。同步出錯 → 中止；`not_private` 有值 → `StorageNotPrivate`；連不上保管庫（含發布信任清單檔途中斷線）→ 中止並回報連不上；保管庫同時有其他更新（`remote_moved`）→ 重新同步，至多 3 次後中止。`push`／`push_report`／`batch_run`／`rotate` 取鎖後先歸零「另外發布了信任清單檔」的記號，同步途中發布成功即設起；介面以 `take_trust_published()` 讀取，批次與輪替的結果另帶 `BatchResult.trust_published`。
+  - 只有本機一台裝置時不連網的捷徑，改為「且從未發布過信任清單檔」（journal `meta` 的 `trust_published`）。
+  - `devices_introduced_by(device_id)`：由通知紀錄找出經該裝置的清單才被本機採用、目前仍可信的裝置；撤銷不連帶，僅供介面提醒。紀錄只記「第一次是從哪一台得知」，不保證完整（經其他裝置轉述、或加入時一併帶入者不在其中）。
+- **journal schema v5**：`trust_files`（已處理的信任清單檔）、`trust_events`（信任變動通知：種類、受影響裝置、來源裝置、是否已讀）、`meta`（鍵值：最後同步時間與錯誤、是否曾發布信任清單檔）。`Journal::copy_to`（r3，取代 r2 的 `remove_project`）以 `VACUUM INTO` 產生一致的副本，供接上既有資料夾時在副本上試登記驗證。
+- **專案名稱與探索**：`ManifestPayload.project_name`（選填；非空、≤200 字元、無控制字元；舊版資料沒有此欄位仍可讀）。`Service::available_projects()` 列出本機解得開、最新一代由可信裝置簽署且 `project_id` 與路徑相符的專案，另回報「尚未加密給本機」與「未通過驗證」的數量；不登記、不發布。
+- **CLI**：`device invite`／`invites`／`invite-cancel`／`join --url`（邀請碼從標準輸入讀取，不接受命令列參數）／`sync`／`notices [--ack]`、`project available`；`restore` 成功訊息改為「已取回專案：<分支> 位於 <路徑>」。文字模式下有未讀通知時，指令輸出最後加一行提示。 r1 審查後：`restore --name <專案名稱>` 與 `project add --name <專案名稱>`（接上既有 clone）以名稱對應保管庫內唯一同名的專案；`device revoke` 列出該裝置曾引入、仍可信的裝置；`push` 另行交代是否發布了信任清單檔（JSON `trust_published`）。r2 審查後：`push`／`batch`／`device rotate` 不論成功、被拒或出錯都交代；`project add --name` 併用 `--tag` 或多個 `--branch` 報錯；`device invite-cancel` 區分「已取消並撤銷」與「已登記、尚未完成」，r3 起另分「已在本機撤銷、尚未通知其他電腦」；`device invites` 標示取消中；`device revoke` 註明「曾引入的裝置」紀錄可能不完整。
+- **視窗**：未初始化畫面的兩個入口（輸入邀請碼／第一台電腦）、畫面內設定保管庫位址、「邀請新電腦」面板、可取回專案區塊、信任變動通知、專案列的「重新加密」。可取回專案區塊另有「接上既有資料夾」（這台已有 clone 時，`Service::project_attach` 沿用保管庫裡的專案 ID，並以最新一代所列的全部分支與 tag 登記，不動工作區；本機尚未有的分支顯示待下載，Pull 時建立。r3 起先驗證、通過才登記：全程一次取鎖；在正式 journal 的暫存副本 `tmp/attach-<uuid>.db` 上試登記，以 `engine_run_in` 取得保管庫的版本到隔離 ref，主要分支須存在於本機且沒有任何分支與已發布歷史無共同祖先；副本用完即刪。r4 起驗證回傳引擎實際寫入的隔離 ref（`sync-core` 的 `RefWrite`／`Engine::isolated_ref_writes`），驗證不過或正式登記寫不進去時以 `undo_ref_writes` 逐筆帶舊值還原，他人同時寫的 ref 不碰；通過後在正式 journal 上再查一次狀態（失敗不撤銷登記，原因放在 `ProjectAdded.status_note`，CLI 與視窗顯示；r5 起桌面指令回傳 `Attached { project, status_note }`）。r5 起匯入物件用的一次性 `refs/amagi/incoming/*` 帶預期值清除，刪不掉者也記入 `RefWrite`（原本不存在），由同一套還原再試並列名；首次信任來源與信任點以 journal `record_trust_first` 同一交易寫入。測試用掛鉤 `Service::with_attach_probe` 在驗證完成、還原或登記之前呼叫一次）。Push 與重新加密的結果在等待確認未提交變更的期間與確認之後，都保留「另外發布了信任清單」的說明（`text.ts` 的 `pushView`／`rotateOutcome`）；邀請清單標示「取消中」。對應指令 12 個（見 `desktop/src-tauri/src/core.rs`）。
+- **祕密的落點**：邀請碼只出現在建立當下的回傳值（CLI 輸出、視窗面板的記憶體）；`InviteCreatedDto` 是 `dto` 模組唯一含祕密的型別，不實作 Debug／Clone。保管庫內的邀請包是密文，不含邀請碼、裝置 ID 或金鑰字樣（有測試）。 新電腦尚未啟用時，邀請包解出的新裝置金鑰只存在加入紀錄（`join.dpapi`，DPAPI 保護），啟用後或加入作廢時刪除。
+
 ## 3. 並行與原子性
 
 - 原子發布單位 = 一個 storage commit（密文物件與 manifest 同進同退）。
@@ -80,6 +105,7 @@
 - 完整性與來源：manifest 由發布裝置的 Ed25519 金鑰簽章；接收端只信任 pin 住的公鑰。物件完整性由 manifest 內的 digest 傳遞。
 - age 本身不驗證發件者，所以**不能只靠 age**——任何知道公鑰的人都能產生合法密文（POC 的偽造案例即為此情境）。
 - （M0 時的未實作清單）裝置配對與指紋核對、DPAPI 金鑰保存、manifest 鏈逐代驗證已於 M1 實作；撤銷的傳播（信任清單檔，須人工匯出／匯入，非自動）與新裝置的可信 checkpoint（信任錨點）已於 M2 步驟 4 實作（D20）。
+- D21 起，可信清單與撤銷經保管庫內各裝置簽署的信任清單檔自動傳播；信任因此是**遞移**的（可信裝置加入的裝置會被其他裝置自動信任），以通知留下來源供查核。以邀請碼加入的新裝置，其信任起點是邀請碼本身（持碼者才能產生或解開邀請包），不經指紋核對。
 
 ## 5. 模組切分（M1 規劃，尚未建立）
 
@@ -92,7 +118,7 @@
 | `policy` | 專案授權、branch allowlist、未支援狀態檢查 | 未實作 |
 | `journal` | SQLite：路徑對應、快取、操作紀錄、鎖 | 未實作 |
 | `cli` | `amagi-sync status/push/pull/fetch/history`，JSON 輸出 | 未實作 |
-| `app-ui` | Tauri 2 + Vue 3（M2） | 最小版已實作於 `desktop/`（前端）與 `desktop/src-tauri/`（後端，不納入主 workspace）：單一視窗的專案清單、狀態、Push／Pull、以路徑加入專案；只透過 `app-service` 的 `Service` 與既有 DTO。其餘畫面未實作，原型見 `docs/prototypes/` |
+| `app-ui` | Tauri 2 + Vue 3（M2） | 最小版已實作於 `desktop/`（前端）與 `desktop/src-tauri/`（後端，不納入主 workspace）：單一視窗的專案清單、狀態、Push／Pull、以路徑加入專案；只透過 `app-service` 的 `Service` 與既有 DTO。D21 起另有第一次設定、邀請新電腦、可取回專案、通知與重新加密。其餘畫面未實作，原型見 `docs/prototypes/` |
 
 `StorageProvider` 需提供的語意（由 POC 歸納）：讀取目前 head 識別、讀取 head 下指定路徑的位元組、
 「以某 head 為前提」原子發布一組檔案並在前提不成立時明確拒絕。

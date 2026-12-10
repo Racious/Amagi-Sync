@@ -4,12 +4,13 @@
 use std::path::PathBuf;
 
 use amagi_app_service::dto::{
-    AcceptedRevokedDto, BatchPlanDto, BatchResultDto, RefPullDto, RefPushDto, RevokedInspectionDto,
-    RotationDto, RotationItemDto, StorageVisibilityDto, TrustExportDto, TrustImportedDto,
+    AcceptedRevokedDto, BatchPlanDto, BatchResultDto, InviteCreatedDto, RefPullDto, RefPushDto,
+    RevokedInspectionDto, RotationDto, RotationItemDto, StorageVisibilityDto, TrustExportDto,
+    TrustImportedDto, TrustNoticeDto,
 };
 use amagi_app_service::{
     AllowlistEdit, BatchKind, BatchOutcome, BatchResult, BatchStatus, PlanAction, RotationState,
-    Service, ServiceError, StatusView, StorageVisibility,
+    Service, ServiceError, StatusView, StorageVisibility, TrustEventKind,
 };
 use amagi_sync_core::{
     PullOutcome, PullReport, PushOutcome, PushReport, RefPullResult, RefPushResult, StatusReport,
@@ -85,10 +86,13 @@ pub enum Cmd {
         #[arg(long)]
         allow_dirty: bool,
     },
-    /// 新裝置：登記專案並由保管庫還原到不存在或空的目錄
+    /// 新裝置：登記專案並由保管庫還原到不存在或空的目錄（以 --name 或 --project-id 指定專案）
     Restore {
+        #[arg(long, required_unless_present = "name", conflicts_with = "name")]
+        project_id: Option<String>,
+        /// 專案名稱（amagi-sync project available 所列）；不必抄專案 ID
         #[arg(long)]
-        project_id: String,
+        name: Option<String>,
         #[arg(long)]
         repo: PathBuf,
         #[arg(long, default_value = "main")]
@@ -199,6 +203,36 @@ pub enum DeviceCmd {
         #[arg(long)]
         fingerprint: Option<String>,
     },
+    /// 邀請新電腦：輪替全部專案並產生邀請碼（只顯示這一次；有效 7 天、只能使用一次）
+    Invite {
+        /// 工作區有未提交變更時，確認只同步已提交內容
+        #[arg(long)]
+        allow_dirty: bool,
+    },
+    /// 列出本機發出、尚未結束的邀請
+    Invites,
+    /// 取消邀請：撤銷替它產生的裝置並刪除保管庫內的邀請包
+    InviteCancel {
+        /// 邀請識別碼或替該邀請產生的裝置 ID（見 device invites）
+        id: String,
+    },
+    /// 以邀請碼加入（全新的資料目錄；一次完成初始化、保管庫設定與配對）。
+    /// 邀請碼從標準輸入讀取一行（互動時會提示輸入），不接受命令列參數
+    Join {
+        /// 保管庫位址（邀請端顯示的那一個）
+        #[arg(long)]
+        url: String,
+        /// Git 執行檔絕對路徑；省略時從 PATH 尋找並顯示結果
+        #[arg(long)]
+        git: Option<PathBuf>,
+    },
+    /// 立即同步信任名單（取得其他裝置的清單、發布本機的清單、整理邀請）
+    Sync,
+    /// 顯示尚未查看的信任名單變動；--ack 一併標示為已查看
+    Notices {
+        #[arg(long)]
+        ack: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -216,7 +250,9 @@ pub enum StorageCmd {
 
 #[derive(Subcommand)]
 pub enum ProjectCmd {
-    /// 登記本機既有 repo；第二台裝置請以 --project-id 使用相同 ID
+    /// 登記本機既有 repo。另一台電腦已發布過同一專案、這台也已有 clone 時，
+    /// 以 --name 接上保管庫裡的同一專案（連網；會先確認兩者有共同歷史，並依保管庫已發布的分支與 tag 登記）。
+    /// --project-id 則只沿用專案 ID、照 --branch／--tag 登記，不連網也不驗證
     Add {
         #[arg(long)]
         repo: PathBuf,
@@ -226,11 +262,16 @@ pub enum ProjectCmd {
         /// 要同步的 tag（可重複指定；只發布明確選取的 tag）
         #[arg(long)]
         tag: Vec<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "name")]
         project_id: Option<String>,
+        /// 保管庫裡既有專案的名稱（amagi-sync project available 所列）
+        #[arg(long)]
+        name: Option<String>,
     },
     /// 列出已登記專案
     List,
+    /// 列出保管庫內可取回的專案（連網；不必事先知道專案 ID）
+    Available,
     /// 增刪已登記專案的分支與 tag allowlist
     Allow {
         #[arg(long)]
@@ -269,6 +310,21 @@ pub fn run(cli: Cli) -> Out {
         Ok(s) => s,
         Err(e) => return service_error(e),
     };
+    let viewing_notices = matches!(
+        cli.cmd,
+        Cmd::Device {
+            cmd: DeviceCmd::Notices { .. }
+        }
+    );
+    // 會先同步信任名單、再發布專案內容的指令
+    let publishing = matches!(
+        cli.cmd,
+        Cmd::Push { .. }
+            | Cmd::Batch { .. }
+            | Cmd::Device {
+                cmd: DeviceCmd::Rotate { .. }
+            }
+    );
     let r = match cli.cmd {
         Cmd::Init { git } => init(&svc, git),
         Cmd::Device { cmd } => device(&svc, cmd),
@@ -294,12 +350,23 @@ pub fn run(cli: Cli) -> Out {
             )
         }),
         Cmd::Pull { repo } => svc.pull_report(&repo).map(pull_report_out),
-        Cmd::Push { repo, allow_dirty } => svc.push_report(&repo, allow_dirty).map(push_report_out),
+        Cmd::Push { repo, allow_dirty } => svc
+            .push_report(&repo, allow_dirty)
+            .map(push_report_out)
+            .map(|mut out| {
+                // 欄位固定輸出；實際值由下方的 trust_published 統一填入
+                out.json["trust_published"] = Value::Bool(false);
+                out
+            }),
         Cmd::Restore {
             project_id,
+            name,
             repo,
             branch,
-        } => svc.restore(&project_id, &repo, &branch).map(pull_out),
+        } => resolve_project(&svc, project_id, name).and_then(|id| {
+            svc.restore(&id, &repo, &branch)
+                .map(|o| restore_out(o, &repo, &branch))
+        }),
         Cmd::History { repo } => history(&svc, &repo),
         Cmd::Recover { repo } => svc.recover(&repo).map(|r| {
             let items: Vec<Value> = r
@@ -319,7 +386,33 @@ pub fn run(cli: Cli) -> Out {
         } => batch(&svc, kind.into(), plan, allow_dirty, &repo),
         Cmd::Revoked { cmd } => revoked(&svc, cmd),
     };
-    r.unwrap_or_else(service_error)
+    let mut out = r.unwrap_or_else(service_error);
+    // 發布類指令開始前可能另外發布了本機的信任清單檔。那是獨立的發布：即使接下來被拒、待確認或出錯，
+    // 它也已經寫入保管庫，一律如實交代（r1 審查 R7、r2 審查 F6）
+    if publishing && svc.take_trust_published() {
+        if let Some(o) = out.json.as_object_mut() {
+            o.insert("trust_published".to_string(), Value::Bool(true));
+        }
+        out.text.push_str(TRUST_PUBLISHED_NOTE);
+    }
+    if !viewing_notices && out.code < EXIT_ERROR {
+        out.text.push_str(&notice_hint(&svc));
+    }
+    out
+}
+
+/// 有尚未查看的信任名單變動時，在文字輸出最後加一行提示（JSON 輸出不變）。
+fn notice_hint(svc: &Service) -> String {
+    if !svc.is_initialized() {
+        return String::new();
+    }
+    match svc.trust_notices() {
+        Ok(n) if !n.is_empty() => format!(
+            "\n提示：有 {} 則信任名單變動尚未查看，請執行 amagi-sync device notices",
+            n.len()
+        ),
+        _ => String::new(),
+    }
 }
 
 /// 連網確認的狀態（M1 起的輸出格式，不變）。
@@ -574,6 +667,10 @@ fn service_error(e: ServiceError) -> Out {
     }
 }
 
+/// 發布類指令另外發布了本機信任清單檔時，接在文字輸出後面的說明。
+const TRUST_PUBLISHED_NOTE: &str =
+    "\n另已發布本機的信任清單檔（讓其他裝置得知本機的可信清單；與本次 Push 的結果無關）";
+
 /// 保管庫未確認為 Private 時的處理方式。
 const STORAGE_FIX_HINT: &str = "處理方式：確認保管庫是 GitHub Private repository、本機可連上 api.github.com，且 Git 認證可存取該 repository；之後以 amagi-sync storage check 確認為 private 再重試";
 
@@ -621,6 +718,49 @@ fn push_out(o: PushOutcome) -> Out {
         json: json!({"outcome": format!("{o:?}")}),
         text,
     }
+}
+
+/// 取回（restore）：JSON 與 Pull 相同；成功時的文字改以「取回到哪裡」表達。
+/// `--project-id` 直接採用；`--name` 則從保管庫內可取回的專案中找出唯一同名者（連網）。
+fn resolve_project(svc: &Service, project_id: Option<String>, name: Option<String>) -> Res<String> {
+    if let Some(id) = project_id {
+        return Ok(id);
+    }
+    let name = name.unwrap_or_default();
+    let name = name.trim();
+    let hits: Vec<String> = svc
+        .available_projects()?
+        .projects
+        .into_iter()
+        .filter(|p| p.name.as_deref() == Some(name))
+        .map(|p| p.project_id)
+        .collect();
+    match hits.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => Err(ServiceError::Failed(format!(
+            "保管庫裡沒有名稱為「{name}」且這台電腦可取回的專案；請以 amagi-sync project available 查看清單"
+        ))),
+        many => Err(ServiceError::Failed(format!(
+            "有 {} 個專案都叫「{name}」，請改用 --project-id 指定其中一個：{}",
+            many.len(),
+            many.join("、")
+        ))),
+    }
+}
+
+fn restore_out(o: PullOutcome, repo: &std::path::Path, branch: &str) -> Out {
+    let text = match &o {
+        PullOutcome::Initialized(t) => Some(format!(
+            "已取回專案：{branch} 位於 {}（commit {t}）",
+            repo.display()
+        )),
+        _ => None,
+    };
+    let mut out = pull_out(o);
+    if let Some(t) = text {
+        out.text = t;
+    }
+    out
 }
 
 fn pull_out(o: PullOutcome) -> Out {
@@ -814,9 +954,24 @@ fn device(svc: &Service, cmd: DeviceCmd) -> Res<Out> {
         }
         DeviceCmd::Revoke { device_id } => {
             svc.device_revoke(&device_id)?;
+            // 撤銷不連帶：這台裝置引入的其他裝置仍然可信，列出來由使用者決定
+            let introduced = svc.devices_introduced_by(&device_id)?;
+            let mut text = "已撤銷。之後的發布不再加密給該裝置；撤銷前已取得的舊資料無法追回\n提示：請執行 amagi-sync device rotate 輪替所有專案（未輪替前狀態會持續顯示待輪替）".to_string();
+            // 這份紀錄只記「本機第一次是從哪一台的清單得知」：經其他裝置轉述、或加入時一併帶入者不在其中，
+            // 所以沒有列出不代表它從未引入其他裝置（r2 審查 F3）
+            if introduced.is_empty() {
+                text.push_str(
+                    "\n本機沒有這台裝置引入其他裝置的紀錄（此紀錄可能不完整）；請以 amagi-sync device list 檢視目前全部可信裝置",
+                );
+            } else {
+                text.push_str(&format!(
+                    "\n注意：這台裝置曾引入下列裝置，它們不會隨之撤銷；若不再信任，請逐一執行 amagi-sync device revoke：\n  {}\n（此清單可能不完整；請以 amagi-sync device list 檢視目前全部可信裝置）",
+                    introduced.join("\n  ")
+                ));
+            }
             Ok(Out::ok(
-                json!({"revoked": device_id}),
-                "已撤銷。之後的發布不再加密給該裝置；撤銷前已取得的舊資料無法追回\n提示：請執行 amagi-sync device rotate 輪替所有專案（未輪替前狀態會持續顯示待輪替）",
+                json!({"revoked": device_id, "introduced": introduced, "introduced_complete": false}),
+                text,
             ))
         }
         DeviceCmd::RecoveryKey { show_secret } => {
@@ -840,6 +995,12 @@ fn device(svc: &Service, cmd: DeviceCmd) -> Res<Out> {
             allow_dirty,
             repo,
         } => rotate(svc, plan, allow_dirty, &repo),
+        DeviceCmd::Invite { allow_dirty } => invite(svc, allow_dirty),
+        DeviceCmd::Invites => invites(svc),
+        DeviceCmd::InviteCancel { id } => invite_cancel(svc, &id),
+        DeviceCmd::Join { url, git } => join(svc, &url, git),
+        DeviceCmd::Sync => trust_sync(svc),
+        DeviceCmd::Notices { ack } => notices(svc, ack),
         DeviceCmd::TrustExport { out } => trust_export(svc, &out),
         DeviceCmd::TrustImport { file, fingerprint } => {
             let bytes = std::fs::read(&file).map_err(|e| ServiceError::Failed(e.to_string()))?;
@@ -955,6 +1116,300 @@ fn trust_export(svc: &Service, out: &std::path::Path) -> Res<Out> {
         .map_err(|err| ServiceError::Failed(err.to_string()))?;
     json["out"] = json!(out.display().to_string());
     Ok(Out::ok(json, text))
+}
+
+// ───────────── 邀請碼、信任名單同步、可取回專案（D21） ─────────────
+
+fn to_json<T: serde::Serialize>(v: &T) -> Res<Value> {
+    serde_json::to_value(v).map_err(|e| ServiceError::Failed(e.to_string()))
+}
+
+fn secs_i64(secs: u64) -> i64 {
+    i64::try_from(secs).unwrap_or(i64::MAX)
+}
+
+/// 邀請建立成功即 exit 0；個別專案未能輪替時在文字與 JSON（`rotation.all_ok`）中說明。
+fn invite(svc: &Service, allow_dirty: bool) -> Res<Out> {
+    let i = svc.invite(allow_dirty, &mut |_| {})?;
+    let mut text = format!(
+        "已建立邀請。請在新電腦輸入下列兩項（邀請碼只顯示這一次；它等同新電腦的金鑰，請勿外流）：\n保管庫位址：{}\n邀請碼：{}\n邀請流程有效期限：{}；只能使用一次\n新電腦執行：amagi-sync device join --url <保管庫位址>（執行後再輸入邀請碼；請勿把邀請碼寫在命令列）\n注意：邀請碼即使用過或過期，仍須視同該裝置的金鑰保管；外流時請撤銷該裝置\n新裝置 ID：{}\n新裝置指紋：{}",
+        i.storage_url,
+        i.code.as_str(),
+        fmt_utc(secs_i64(i.expires_at)),
+        i.device_id,
+        i.fingerprint
+    );
+    if i.rotation.items.is_empty() {
+        text.push_str("\n本機沒有已登記的專案，無需輪替");
+    } else {
+        let lines: Vec<String> = i
+            .rotation
+            .items
+            .iter()
+            .map(|it| format!("  [{}] {}", batch_status_text(it.status), it.repo.display()))
+            .collect();
+        text.push_str(&format!(
+            "\n專案輪替（讓新電腦解得開）：\n{}",
+            lines.join("\n")
+        ));
+        if !i.rotation.all_ok {
+            text.push_str(
+                "\n注意：未完成輪替的專案，新電腦暫時無法取回；排除原因後請執行 amagi-sync device rotate",
+            );
+        }
+    }
+    Ok(Out::ok(to_json(&InviteCreatedDto::from(i))?, text))
+}
+
+fn invites(svc: &Service) -> Res<Out> {
+    let list = svc.invites()?;
+    let text = if list.is_empty() {
+        "沒有進行中的邀請".to_string()
+    } else {
+        list.iter()
+            .map(|i| {
+                format!(
+                    "{} {} 到期 {}{}",
+                    i.device_id,
+                    i.fingerprint,
+                    fmt_utc(secs_i64(i.expires_at)),
+                    if i.cancel_requested {
+                        "（取消中：尚未在保管庫完成，之後的 Push 或 amagi-sync device sync 會自動完成）"
+                    } else if i.published {
+                        ""
+                    } else {
+                        "（尚未發布完成：請再執行一次 amagi-sync device invite）"
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Ok(Out::ok(json!({ "invites": to_json(&list)? }), text))
+}
+
+fn invite_cancel(svc: &Service, id: &str) -> Res<Out> {
+    let c = svc.invite_cancel(id)?;
+    // 分開交代做到哪裡：邀請包刪除與本機撤銷是同一步（刪除確定後才撤銷），撤銷是否已通知其他電腦另計（r3 審查 G4）
+    let rotate = "提示：請執行 amagi-sync device rotate 輪替所有專案";
+    let mut text = match (&c.pending, &c.unannounced) {
+        (None, None) => format!(
+            "已取消邀請，並撤銷替它產生的裝置 {}；其他電腦下次同步時會得知\n{rotate}",
+            c.device_id
+        ),
+        (None, Some(why)) => format!(
+            "已取消邀請，並在本機撤銷替它產生的裝置 {}；但還無法確認其他電腦已得知這筆撤銷（{why}），之後的 Push 或 amagi-sync device sync 會再核對並通知\n{rotate}",
+            c.device_id
+        ),
+        // 收尾尚未確認，但裝置已另行撤銷（手動撤銷等；r4 審查 H3）：不可說成尚未撤銷。本機紀錄還在
+        // 不代表邀請包還在保管庫（可能已被領取或已刪除），不斷言（r5 審查 I2）
+        (Some(reason), _) if c.revoked => format!(
+            "已登記取消，但取消收尾尚未確認（{reason}）；替它產生的裝置 {} 已在本機撤銷，之後的 Push 或 amagi-sync device sync 會自動完成\n{rotate}",
+            c.device_id
+        ),
+        // 邀請包確定從保管庫刪除後才撤銷：新電腦若已搶先加入，取消不該變成撤銷一台正在使用的裝置
+        (Some(reason), _) => format!(
+            "已登記取消，但尚未完成（{reason}）；之後的 Push 或 amagi-sync device sync 會自動完成。\n完成前，替它產生的裝置 {id} 尚未撤銷；若要不論是否已加入都立即封鎖，請執行 amagi-sync device revoke {id}",
+            id = c.device_id
+        ),
+    };
+    if c.pending.is_some() && c.trust_published {
+        // 裝置已撤銷時，那份清單是否含撤銷看先後，不斷言（r5 審查 I2）
+        text.push_str(if c.revoked {
+            "\n另已發布本機的信任清單檔"
+        } else {
+            "\n另已發布本機的信任清單檔（還不含這筆取消）"
+        });
+    }
+    Ok(Out::ok(to_json(&c)?, text))
+}
+
+/// 邀請碼等同新裝置的金鑰（r1 審查 R5）：不經命令列參數——那會留在 shell 歷史、行程清單與端點稽核紀錄，
+/// 一律從標準輸入讀取一行（不分大小寫，可含空白與連字號）。互動時在 stderr 提示；輸入內容不寫入任何輸出。
+fn read_invite_code() -> Res<zeroize::Zeroizing<String>> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprint!("請輸入邀請碼：");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = zeroize::Zeroizing::new(String::new());
+    stdin
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| ServiceError::Failed(format!("讀取邀請碼失敗：{e}")))?;
+    Ok(line)
+}
+
+fn join(svc: &Service, url: &str, git: Option<PathBuf>) -> Res<Out> {
+    let code = read_invite_code()?;
+    let j = svc.join(url, code.trim(), git)?;
+    let text = format!(
+        "已加入。\n裝置 ID：{}\n指紋：{}\n邀請來自：{}（指紋 {}）\n可信裝置 {} 台（含本機）；專案信任錨點 {} 個\nGit：{} — 請確認這是您信任的 Git\n資料目錄：{}\n接下來：amagi-sync project available 查看可取回的專案",
+        j.device_id,
+        j.fingerprint,
+        j.inviter_device_id,
+        j.inviter_fingerprint,
+        j.devices,
+        j.anchors_written,
+        j.git_path.display(),
+        j.data_dir.display()
+    );
+    Ok(Out::ok(to_json(&j)?, text))
+}
+
+/// 連不上保管庫時用錯誤碼；其餘未執行的原因（單機、未設定保管庫）與成功皆 exit 0。
+fn trust_sync(svc: &Service) -> Res<Out> {
+    let r = svc.trust_sync()?;
+    let json = to_json(&r)?;
+    if !r.ran {
+        let reason = r.not_run_reason.clone().unwrap_or_default();
+        return Ok(Out {
+            code: if r.offline() { EXIT_ERROR } else { EXIT_OK },
+            json,
+            text: format!("未同步信任名單：{reason}"),
+        });
+    }
+    let mut lines = vec![];
+    let mut list = |label: &str, ids: &[String]| {
+        if !ids.is_empty() {
+            lines.push(format!("{label}：{}", ids.join("、")));
+        }
+    };
+    list("新增可信裝置", &r.added);
+    list("新增復原金鑰", &r.recovery_added);
+    list("撤銷", &r.revoked);
+    list("邀請已被使用，新裝置已加入", &r.invites_used);
+    list("邀請逾期作廢，已撤銷", &r.invites_expired);
+    list("邀請已取消並清理", &r.invites_cancelled);
+    for i in &r.ignored {
+        lines.push(format!("略過 {} 的清單：{}", i.device_id, i.reason));
+    }
+    if r.published {
+        lines.push("已發布本機的信任清單檔".to_string());
+    }
+    if let Some(reason) = &r.publish_deferred {
+        lines.push(format!("本機的信任清單檔尚未發布：{reason}"));
+    }
+    if r.trust_changed() {
+        lines
+            .push("提示：可信清單已改變，請執行 amagi-sync device rotate 輪替所有專案".to_string());
+    }
+    let text = if lines.is_empty() {
+        "信任名單已是最新".to_string()
+    } else {
+        format!("已同步信任名單\n{}", lines.join("\n"))
+    };
+    Ok(Out::ok(json, text))
+}
+
+fn notice_text(kind: TrustEventKind) -> &'static str {
+    match kind {
+        TrustEventKind::DeviceAdded => "新增可信裝置",
+        TrustEventKind::RecoveryAdded => "新增復原金鑰",
+        TrustEventKind::DeviceRevoked => "裝置已被撤銷",
+        TrustEventKind::SelfRevoked => "本機被其他裝置列為已撤銷",
+        TrustEventKind::InviteUsed => "邀請已被使用，新裝置已加入",
+        TrustEventKind::InviteExpired => "邀請逾期作廢，已撤銷替它產生的裝置",
+        TrustEventKind::InviteCancelled => "邀請已取消",
+    }
+}
+
+fn notices(svc: &Service, ack: bool) -> Res<Out> {
+    let events = svc.trust_notices()?;
+    let mut text = if events.is_empty() {
+        "沒有尚未查看的信任名單變動".to_string()
+    } else {
+        events
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {}：{}{}",
+                    fmt_utc(e.at),
+                    notice_text(e.kind),
+                    e.device_id,
+                    e.source_device_id
+                        .as_ref()
+                        .map(|s| format!("（來自裝置 {s} 的清單）"))
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if events.iter().any(|e| {
+        matches!(
+            e.kind,
+            TrustEventKind::DeviceAdded | TrustEventKind::RecoveryAdded
+        )
+    }) {
+        text.push_str(
+            "\n提示：新成員要能取回本機發布的專案，請執行 amagi-sync device rotate（或下次 Push 時自動處理）；若不認得該裝置，請以 amagi-sync device revoke 撤銷",
+        );
+    }
+    let acknowledged = match (ack, events.last()) {
+        (true, Some(last)) => svc.trust_notices_ack(last.event_id)?,
+        _ => 0,
+    };
+    if acknowledged > 0 {
+        text.push_str(&format!("\n已標示為已查看：{acknowledged} 則"));
+    } else if !events.is_empty() {
+        text.push_str("\n（加上 --ack 可標示為已查看）");
+    }
+    let items: Vec<TrustNoticeDto> = events.into_iter().map(TrustNoticeDto::from).collect();
+    Ok(Out::ok(
+        json!({ "notices": to_json(&items)?, "acknowledged": acknowledged }),
+        text,
+    ))
+}
+
+fn available(svc: &Service) -> Res<Out> {
+    let a = svc.available_projects()?;
+    let mut lines: Vec<String> = a
+        .projects
+        .iter()
+        .map(|p| {
+            let tags = if p.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" tag[{}]", p.tags.join(","))
+            };
+            format!(
+                "{} {} 第 {} 代 [{}]{tags} {}",
+                p.name.as_deref().unwrap_or("（未命名）"),
+                p.project_id,
+                p.generation,
+                p.branches.join(","),
+                match &p.registered_at {
+                    Some(path) => format!("已在本機：{}", path.display()),
+                    None => "可取回".to_string(),
+                }
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push("保管庫內沒有本機可取回的專案".to_string());
+    }
+    if a.not_for_this_device > 0 {
+        lines.push(format!(
+            "另有 {} 個專案尚未加密給本機：請在已有該專案的電腦上執行 amagi-sync device rotate（或 Push）",
+            a.not_for_this_device
+        ));
+    }
+    if a.unverified > 0 {
+        lines.push(format!(
+            "另有 {} 個專案未通過驗證（簽署裝置不在可信清單，或內容無效），未列出",
+            a.unverified
+        ));
+    }
+    if a.projects.iter().any(|p| p.registered_at.is_none()) {
+        lines.push(
+            "取回到新資料夾：amagi-sync restore --name <專案名稱> --repo <新資料夾> --branch <分支>
+這台已有 clone：amagi-sync project add --name <專案名稱> --repo <既有資料夾>，再執行 pull"
+                .to_string(),
+        );
+    }
+    Ok(Out::ok(to_json(&a)?, lines.join("\n")))
 }
 
 fn revoked(svc: &Service, cmd: RevokedCmd) -> Res<Out> {
@@ -1073,24 +1528,56 @@ fn project(svc: &Service, cmd: ProjectCmd) -> Res<Out> {
             branch,
             tag,
             project_id,
+            name,
         } => {
-            let p = svc.project_add_refs(&repo, &branch, &tag, project_id)?;
+            let attached = project_id.is_some() || name.is_some();
+            let p = match name {
+                // 以名稱接上：分支與 tag 一律依保管庫已發布的登記，--branch 只用來指定主要分支。
+                // 帶了用不上的選項就明講，不靜默忽略（r2 審查 F5）
+                Some(n) => {
+                    if !tag.is_empty() || branch.len() > 1 {
+                        return Err(ServiceError::Failed(
+                            "以 --name 接上時，分支與 tag 依保管庫已發布的內容登記：--branch 只能指定一個（主要分支），且不可帶 --tag。之後要增刪請用 amagi-sync project allow".to_string(),
+                        ));
+                    }
+                    let id = resolve_project(svc, None, Some(n))?;
+                    let main = branch.first().map(String::as_str).unwrap_or("main");
+                    svc.project_attach(&id, &repo, main)?
+                }
+                None => svc.project_add_refs(&repo, &branch, &tag, project_id)?,
+            };
             let id = &p.project_id;
+            let next = if attached {
+                "已接上保管庫裡的同一專案；請執行 amagi-sync pull 與保管庫對齊".to_string()
+            } else {
+                format!("另一台電腦可用 amagi-sync project available 找到它；已有 clone 時以 project add --name 接上（或 --project-id {id}）")
+            };
             let tags = if p.tags.is_empty() {
                 String::new()
             } else {
                 format!("\ntag：{}", p.tags.join(","))
             };
+            // 接上後補查保管庫狀態失敗：登記已完成，交代下次連線時補上（r4 審查 H2）
+            let note = p
+                .status_note
+                .as_ref()
+                .map(|n| format!("\n{n}"))
+                .unwrap_or_default();
+            let mut j = json!({"project_id": id, "repo": p.repo, "branch": p.branch,
+                       "branches": p.branches, "tags": p.tags});
+            if let Some(n) = &p.status_note {
+                j["status_note"] = json!(n);
+            }
             Ok(Out::ok(
-                json!({"project_id": id, "repo": p.repo, "branch": p.branch,
-                       "branches": p.branches, "tags": p.tags}),
+                j,
                 format!(
-                    "已登記專案 {id}\n路徑：{}\n分支：{}{tags}\n另一台裝置請以 --project-id {id} 登記同一專案",
+                    "已登記專案 {id}\n路徑：{}\n分支：{}{tags}\n{next}{note}",
                     p.repo.display(),
                     p.branches.join(",")
                 ),
             ))
         }
+        ProjectCmd::Available => available(svc),
         ProjectCmd::List => {
             let ps = svc.projects()?;
             let items: Vec<Value> = ps

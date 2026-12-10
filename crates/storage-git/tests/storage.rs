@@ -702,3 +702,161 @@ fn t08_only_connection_failures_are_unreachable() {
     let e = a.fetch_head().unwrap_err();
     assert!(matches!(e, StorageError::UnexpectedEntry(_)) && !e.is_unreachable());
 }
+
+// ───────────── D21：信任清單檔與邀請包路徑、列出、刪除 ─────────────
+
+const D1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+fn ipath(n: u8) -> StoragePath {
+    StoragePath::invite(&format!("{:02x}", n).repeat(16)).unwrap()
+}
+
+#[test]
+fn d21_trust_and_invite_files_publish_list_and_remove() {
+    let env = Env::new();
+    let a = env.storage("a.git");
+    let b = env.storage("b.git");
+    let trust = StoragePath::trust(D1).unwrap();
+    let c1 = published(
+        a.publish(
+            None,
+            &[
+                (mpath(P1), b"manifest-1".to_vec()),
+                (trust.clone(), b"trust-1".to_vec()),
+                (ipath(7), b"invite-7".to_vec()),
+            ],
+        )
+        .unwrap(),
+    );
+    // 另一台取得 head 時整棵 tree 通過 allowlist 檢查，並能讀到新路徑
+    assert_eq!(b.fetch_head().unwrap().as_deref(), Some(c1.as_str()));
+    assert_eq!(b.read(&c1, &trust).unwrap().unwrap(), b"trust-1");
+    assert_eq!(b.read(&c1, &ipath(7)).unwrap().unwrap(), b"invite-7");
+    // 列出：依路徑排序，blob 可用來判斷內容是否相同
+    let listed = b.list(&c1).unwrap();
+    let paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec![ipath(7).as_str(), mpath(P1).as_str(), trust.as_str()]
+    );
+    assert!(listed.iter().all(|e| e.blob.len() == 40));
+
+    // 刪除邀請包並更新信任清單檔：一個 commit 內完成，其餘檔案原封不動
+    let p = b
+        .prepare_changes(
+            Some(&c1),
+            &[(trust.clone(), b"trust-2".to_vec())],
+            &[ipath(7)],
+        )
+        .unwrap();
+    let c2 = published(b.publish_prepared(&p).unwrap());
+    assert_eq!(env.remote_commit_count(), 2);
+    assert_eq!(a.fetch_head().unwrap().as_deref(), Some(c2.as_str()));
+    assert_eq!(a.read(&c2, &ipath(7)).unwrap(), None);
+    assert_eq!(a.read(&c2, &trust).unwrap().unwrap(), b"trust-2");
+    assert_eq!(a.read(&c2, &mpath(P1)).unwrap().unwrap(), b"manifest-1");
+    let after = a.list(&c2).unwrap();
+    assert_eq!(after.len(), 2);
+    let blob_of = |list: &[StorageEntry], p: &StoragePath| {
+        list.iter().find(|e| &e.path == p).map(|e| e.blob.clone())
+    };
+    assert_eq!(blob_of(&after, &mpath(P1)), blob_of(&listed, &mpath(P1)));
+    assert_ne!(blob_of(&after, &trust), blob_of(&listed, &trust));
+    // 舊版本仍可讀（歷史保留）
+    assert_eq!(a.read(&c1, &ipath(7)).unwrap().unwrap(), b"invite-7");
+}
+
+#[test]
+fn d21_prepare_changes_refuses_noop_and_conflicts() {
+    let env = Env::new();
+    let a = env.storage("a.git");
+    let trust = StoragePath::trust(D1).unwrap();
+    let c1 = published(
+        a.publish(
+            None,
+            &[
+                (mpath(P1), b"manifest-1".to_vec()),
+                (trust.clone(), b"trust-1".to_vec()),
+            ],
+        )
+        .unwrap(),
+    );
+    // 沒有任何輸入
+    assert!(matches!(
+        a.prepare_changes(Some(&c1), &[], &[]),
+        Err(StorageError::Unexpected(_))
+    ));
+    // 刪除不存在的檔案、寫入相同內容：沒有實際變更，不產生空 commit
+    assert!(matches!(
+        a.prepare_changes(Some(&c1), &[], &[ipath(9)]),
+        Err(StorageError::NoChange)
+    ));
+    assert!(matches!(
+        a.prepare_changes(Some(&c1), &[(trust.clone(), b"trust-1".to_vec())], &[]),
+        Err(StorageError::NoChange)
+    ));
+    assert!(matches!(
+        a.prepare(Some(&c1), &[(trust.clone(), b"trust-1".to_vec())]),
+        Err(StorageError::NoChange)
+    ));
+    // 同一路徑同時寫入與刪除
+    assert!(matches!(
+        a.prepare_changes(
+            Some(&c1),
+            &[(trust.clone(), b"trust-2".to_vec())],
+            std::slice::from_ref(&trust)
+        ),
+        Err(StorageError::ConflictingChange(_))
+    ));
+    // 刪除不存在的檔案＋其他實際變更：可以
+    let p = a
+        .prepare_changes(
+            Some(&c1),
+            &[(trust.clone(), b"trust-2".to_vec())],
+            &[ipath(9)],
+        )
+        .unwrap();
+    published(a.publish_prepared(&p).unwrap());
+    // 以上被拒絕的情況都沒有留下暫存 index，也沒有碰遠端
+    assert_eq!(env.remote_commit_count(), 2);
+    let leftovers: Vec<String> = std::fs::read_dir(a.mirror())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("amagi-index"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn d21_malformed_trust_and_invite_entries_are_refused() {
+    let o = "ab".repeat(16);
+    for (path, mode) in [
+        ("trust/README.md".to_string(), "100644"),
+        (format!("trust/{D1}.json"), "100644"),
+        (format!("trust/{D1}.age"), "100755"),
+        (format!("trust/x/{D1}.age"), "100644"),
+        (format!("invites/{o}.txt"), "100644"),
+        (format!("invites/{D1}.age"), "100644"),
+        (format!("invites/{o}.age"), "120000"),
+    ] {
+        let env = Env::new();
+        env.forge_remote(None, &[(mode, path.as_str(), b"x")]);
+        let a = env.storage("a.git");
+        assert!(
+            matches!(a.fetch_head(), Err(StorageError::UnexpectedEntry(_))),
+            "應拒絕 {mode} {path}"
+        );
+    }
+    // 合法的兩種新路徑由外部寫入時可正常取得
+    let env = Env::new();
+    let head = env.forge_remote(
+        None,
+        &[
+            ("100644", &format!("trust/{D1}.age"), b"t"),
+            ("100644", &format!("invites/{o}.age"), b"i"),
+        ],
+    );
+    let a = env.storage("a.git");
+    assert_eq!(a.fetch_head().unwrap().as_deref(), Some(head.as_str()));
+    assert_eq!(a.list(&head).unwrap().len(), 2);
+}

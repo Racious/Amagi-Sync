@@ -110,11 +110,128 @@ export type RefPullResult =
 export interface PushReport {
   outcome: PushResult;
   refs: { name: string; result: RefPushResult }[];
+  /** 這次 Push 開始前另外發布了本機的信任清單檔（與 Push 的結果無關）；沒有時不帶此欄 */
+  trust_published?: boolean;
 }
 
 export interface PullReport {
   outcome: PullResult;
   refs: { name: string; result: RefPullResult }[];
+}
+
+// ───────────── D21：第一次設定、邀請、可取回專案、通知 ─────────────
+
+export interface InitDone {
+  git_path: string;
+  git_version: string;
+}
+
+export interface Joined {
+  device_id: string;
+  fingerprint: string;
+  inviter_device_id: string;
+  inviter_fingerprint: string;
+  devices: number;
+  anchors_written: number;
+  git_path: string;
+  data_dir: string;
+}
+
+export type BatchStatus = "succeeded" | "partial" | "unchanged" | "refused" | "failed" | "skipped";
+
+export type BatchOutcome =
+  | { kind: "push"; report: PushReport }
+  | { kind: "pull"; report: PullReport }
+  | { kind: "fetch" }
+  | { kind: "no_rotation_needed" }
+  | { kind: "error"; message: string };
+
+export interface BatchItem {
+  repo: string;
+  project_id: string | null;
+  status: BatchStatus;
+  outcome: BatchOutcome;
+}
+
+/** 逐專案結果（dto.rs `BatchResultDto`）；`all_ok` 只在沒有部分完成、被拒或失敗時為真。 */
+export interface BatchResult {
+  all_ok: boolean;
+  items: BatchItem[];
+  /** 這次操作開始前另外發布了本機的信任清單檔（與各專案的結果無關）；沒有時不帶此欄 */
+  trust_published?: boolean;
+}
+
+/** 邀請建立結果；`code` 只在此出現一次。 */
+export interface InviteCreated {
+  code: string;
+  invite_id: string;
+  device_id: string;
+  fingerprint: string;
+  expires_at: number;
+  storage_url: string;
+  rotation: BatchResult;
+}
+
+export interface InviteInfo {
+  invite_id: string;
+  device_id: string;
+  fingerprint: string;
+  created_at: number;
+  expires_at: number;
+  published: boolean;
+  /** 已按過取消、尚未在保管庫完成（完成前該裝置尚未撤銷）；沒有時不帶此欄 */
+  cancel_requested?: boolean;
+}
+
+export interface InviteCancelled {
+  device_id: string;
+  /** 非 null：取消只登記了，尚未完成（原因）；替邀請產生的裝置此時尚未撤銷 */
+  pending: string | null;
+  /** 非 null：已取消並在本機撤銷，但還無法確認其他電腦已得知（原因）；之後同步時會再核對並通知 */
+  unannounced: string | null;
+  /** 替邀請產生的裝置是否已在這台電腦撤銷（取消未完成時也可能已另行撤銷） */
+  revoked: boolean;
+  /** 途中另外發布了這台電腦的信任清單 */
+  trust_published: boolean;
+}
+
+export interface AvailableProject {
+  project_id: string;
+  /** 發布端的資料夾名；只供顯示 */
+  name: string | null;
+  generation: number;
+  branches: string[];
+  tags: string[];
+  signer_device_id: string;
+  published_at: number;
+  /** 已登記在本機時為本機路徑 */
+  registered_at: string | null;
+}
+
+export interface AvailableProjects {
+  projects: AvailableProject[];
+  not_for_this_device: number;
+  unverified: number;
+}
+
+export interface Restored {
+  project: Project;
+  result: PullResult;
+}
+
+/** 接上既有資料夾的結果；`status_note` 為接上後補查狀態失敗的說明（r5 審查 I1） */
+export interface Attached {
+  project: Project;
+  status_note: string | null;
+}
+
+export interface TrustNotice {
+  event_id: number;
+  at: number;
+  /** device_added／recovery_added／device_revoked／self_revoked／invite_used／invite_expired／invite_cancelled */
+  kind: string;
+  device_id: string;
+  source_device_id: string | null;
 }
 
 const ERROR_KINDS: readonly ErrorKind[] = [
@@ -148,4 +265,18 @@ export const api = {
   projectAdd: (repo: string, branch: string) => invoke<Project>("project_add", { repo, branch }),
   push: (repo: string, allowDirty: boolean) => invoke<PushReport>("push", { repo, allowDirty }),
   pull: (repo: string) => invoke<PullReport>("pull", { repo }),
+  init: () => invoke<InitDone>("init"),
+  storageAdd: (url: string) => invoke<null>("storage_add", { url }),
+  join: (storageUrl: string, code: string) => invoke<Joined>("join", { storageUrl, code }),
+  inviteCreate: (allowDirty: boolean) => invoke<InviteCreated>("invite_create", { allowDirty }),
+  invites: () => invoke<InviteInfo[]>("invites"),
+  inviteCancel: (id: string) => invoke<InviteCancelled>("invite_cancel", { id }),
+  availableProjects: () => invoke<AvailableProjects>("available_projects"),
+  restore: (projectId: string, repo: string, branch: string) =>
+    invoke<Restored>("restore", { projectId, repo, branch }),
+  attach: (projectId: string, repo: string, branch: string) =>
+    invoke<Attached>("attach", { projectId, repo, branch }),
+  rotate: (repo: string, allowDirty: boolean) => invoke<BatchResult>("rotate", { repo, allowDirty }),
+  trustNotices: () => invoke<TrustNotice[]>("trust_notices"),
+  trustNoticesAck: (upToEventId: number) => invoke<number>("trust_notices_ack", { upToEventId }),
 };

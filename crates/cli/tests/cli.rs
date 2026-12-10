@@ -71,11 +71,27 @@ impl T {
     }
 
     fn cli(&self, dev: &str, args: &[&str]) -> Run {
+        self.cli_in(dev, args, "")
+    }
+
+    /// 同 [`Self::cli`]，另把 `input` 送進標準輸入（邀請碼只從標準輸入讀取）。
+    fn cli_in(&self, dev: &str, args: &[&str], input: &str) -> Run {
+        use std::io::Write;
         let mut cmd = Command::new(BIN);
         cmd.arg("--json")
             .args(args)
-            .env("AMAGI_SYNC_HOME", self.home(dev));
-        let o = cmd.output().unwrap();
+            .env("AMAGI_SYNC_HOME", self.home(dev))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&o.stdout).to_string();
         Run {
             code: o.status.code().unwrap_or(-1),
@@ -373,7 +389,17 @@ fn g07_single_branch_output_unchanged_plus_per_ref_detail() {
     // 單分支專案：文字輸出與既有一致；JSON 的 outcome 不變，另加 refs 明細
     let (code, text) = t.text("a", &["push", "--repo", ra_s]);
     assert_eq!(code, 0);
-    assert_eq!(text, "已發布第 1 代（完整 checkpoint），並已確認遠端可讀");
+    // 配對後第一次 Push 會順帶發布本機的信任清單檔，另起一行交代（r1 審查 R7）；Push 本身的文字不變
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("已發布第 1 代（完整 checkpoint），並已確認遠端可讀")
+    );
+    assert!(lines
+        .next()
+        .unwrap()
+        .starts_with("另已發布本機的信任清單檔"));
+    assert_eq!(lines.next(), None);
     t.commit(&ra, "n.txt", b"n\n");
     let v = t.ok("a", &["push", "--repo", ra_s]);
     assert!(
@@ -736,6 +762,9 @@ fn d20_status_rotation_rotate_trust_export_import_and_restore() {
     assert_eq!(code, 0);
     assert!(text.contains("待輪替：尚未加密給"), "{text}");
 
+    // D21：可信清單改變後，發布類指令會先發布本機的信任清單檔（1 個 commit）。
+    // 先同步一次，讓下方量到的只有輪替本身的發布
+    assert_eq!(t.ok("a", &["device", "sync"])["published"], true);
     // device rotate --plan：exit 0、不發布
     let commits = || t.g(&t.remote, &["rev-list", "--count", "refs/heads/main"]);
     let c0 = commits();
@@ -957,4 +986,582 @@ fn s09_push_is_blocked_when_vault_is_not_confirmed_private() {
     // 未發布任何東西
     let h = t.ok("a", &["history", "--repo", rs]);
     assert_eq!(h["history"].as_array().unwrap().len(), 0, "{h}");
+}
+
+// ───────────── D21：邀請碼加入、信任名單同步、可取回專案 ─────────────
+
+#[test]
+fn d21_invite_join_available_restore_sync_and_notices() {
+    let t = T::new();
+    t.ok("a", &["init"]);
+    t.ok("a", &["storage", "add", "--url", &t.url()]);
+    let repo = t.root.join("demo-proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    t.g(&repo, &["init", "-q", "-b", "main"]);
+    t.commit(&repo, "README.md", b"synthetic\n");
+    let pid = t.ok("a", &["project", "add", "--repo", repo.to_str().unwrap()])["project_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.ok("a", &["push", "--repo", repo.to_str().unwrap()]);
+
+    // A 建立邀請
+    let inv = t.ok("a", &["device", "invite"]);
+    let code = inv["code"].as_str().unwrap().to_string();
+    let new_id = inv["device_id"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 29);
+    assert_eq!(inv["storage_url"], t.url());
+    assert_eq!(inv["rotation"]["all_ok"], true);
+    assert_eq!(inv["rotation"]["counts"]["succeeded"], 1);
+    assert!(inv["expires_at"].as_u64().unwrap() > 0);
+    let list = t.ok("a", &["device", "invites"]);
+    assert_eq!(list["invites"].as_array().unwrap().len(), 1);
+    assert_eq!(list["invites"][0]["device_id"], new_id);
+    assert_eq!(list["invites"][0]["published"], true);
+    // 邀請碼只出現在建立當下：之後任何指令的輸出都不含邀請碼
+    for args in [
+        &["device", "invites"][..],
+        &["device", "list"],
+        &["device", "notices"],
+    ] {
+        let r = t.cli("a", args);
+        assert!(!r.stdout.contains(&code), "{args:?}");
+    }
+
+    // 邀請碼打錯：exit 3，新電腦的資料目錄不留設定
+    let r = t.cli_in("c", &["device", "join", "--url", &t.url()], "ABCDE\n");
+    assert_eq!(r.code, 3, "{}", r.stdout);
+    assert!(r.json["error"].as_str().unwrap().contains("邀請碼格式錯誤"));
+    assert!(!t.home("c").join("config.json").exists());
+
+    // C：全新資料目錄，只輸入保管庫位址與邀請碼
+    // 邀請碼不接受命令列參數（r1 審查 R5）：帶 --code 是用法錯誤，資料目錄不留設定
+    let r = t.cli("c", &["device", "join", "--url", &t.url(), "--code", &code]);
+    assert_ne!(r.code, 0);
+    assert!(!r.stdout.contains(&code) && !t.home("c").join("config.json").exists());
+    // 沒有輸入：視同格式錯誤
+    let r = t.cli_in("c", &["device", "join", "--url", &t.url()], "");
+    assert_eq!(r.code, 3, "{}", r.stdout);
+    let r = t.cli_in(
+        "c",
+        &["device", "join", "--url", &t.url()],
+        &format!("  {}\r\n", code.to_lowercase()),
+    );
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains(&code) && !r.stderr.contains(&code));
+    let j = r.json;
+    assert_eq!(j["device_id"], new_id);
+    assert_eq!(j["devices"], 2);
+    assert_eq!(j["anchors_written"], 1);
+    assert_eq!(t.ok("c", &["device", "show"])["device_id"], new_id);
+    // 同一組邀請碼不能再用
+    let r = t.cli_in(
+        "d",
+        &["device", "join", "--url", &t.url()],
+        &format!("{code}\n"),
+    );
+    assert_eq!(r.code, 3);
+    assert!(!t.home("d").join("config.json").exists());
+
+    // C 不必知道專案 ID 即可列出並取回
+    let av = t.ok("c", &["project", "available"]);
+    assert_eq!(av["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(av["projects"][0]["name"], "demo-proj");
+    assert_eq!(av["projects"][0]["project_id"], pid.as_str());
+    assert_eq!(av["projects"][0]["generation"], 2);
+    assert_eq!(av["projects"][0]["registered_at"], Value::Null);
+    assert_eq!(av["not_for_this_device"], 0);
+    let (code_av, text) = t.text("c", &["project", "available"]);
+    assert_eq!(code_av, 0);
+    assert!(
+        text.contains("demo-proj") && text.contains("可取回"),
+        "{text}"
+    );
+    assert!(text.contains("amagi-sync restore --name"), "{text}");
+    let rc = t.root.join("demo-on-c");
+    // 名稱對不上：exit 3，不登記任何專案
+    let r = t.cli(
+        "c",
+        &[
+            "restore",
+            "--name",
+            "no-such-project",
+            "--repo",
+            rc.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 3, "{}", r.stdout);
+    assert!(r.json["error"]
+        .as_str()
+        .unwrap()
+        .contains("no-such-project"));
+    assert!(!rc.exists());
+    // --name 與 --project-id 不可並用（用法錯誤）
+    let r = t.cli(
+        "c",
+        &[
+            "restore",
+            "--name",
+            "demo-proj",
+            "--project-id",
+            &pid,
+            "--repo",
+            rc.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(r.code, 0);
+    assert!(!rc.exists());
+    // 以名稱取回：不必抄專案 ID
+    let (restore_code, text) = t.text(
+        "c",
+        &[
+            "restore",
+            "--name",
+            "demo-proj",
+            "--repo",
+            rc.to_str().unwrap(),
+            "--branch",
+            "main",
+        ],
+    );
+    assert_eq!(restore_code, 0, "{text}");
+    // 訊息說明取回到哪裡，不用「建立分支」這種會被誤解的說法
+    assert!(text.starts_with("已取回專案：main 位於 "), "{text}");
+    assert!(
+        text.contains("demo-on-c") && text.contains(&t.head(&repo)),
+        "{text}"
+    );
+    assert_eq!(t.head(&rc), t.head(&repo));
+    let av = t.ok("c", &["project", "available"]);
+    assert!(av["projects"][0]["registered_at"].is_string());
+    // 反方向：C 發布，A 取回
+    let tip = t.commit(&rc, "c.txt", b"from c\n");
+    t.ok("c", &["push", "--repo", rc.to_str().unwrap()]);
+    t.ok("a", &["pull", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(t.head(&repo), tip);
+
+    // A：邀請已被使用；文字輸出有提示，查看並標示後提示消失
+    assert!(t.ok("a", &["device", "invites"])["invites"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let n = t.ok("a", &["device", "notices"]);
+    assert_eq!(n["notices"].as_array().unwrap().len(), 1);
+    assert_eq!(n["notices"][0]["kind"], "invite_used");
+    assert_eq!(n["notices"][0]["device_id"], new_id);
+    assert_eq!(n["acknowledged"], 0);
+    let (_, text) = t.text("a", &["device", "list"]);
+    assert!(text.contains("有 1 則信任名單變動尚未查看"), "{text}");
+    let (_, text) = t.text("a", &["device", "notices"]);
+    assert!(text.contains("邀請已被使用"), "{text}");
+    assert!(!text.contains("尚未查看，請執行"), "{text}");
+    assert_eq!(
+        t.ok("a", &["device", "notices", "--ack"])["acknowledged"],
+        1
+    );
+    let (_, text) = t.text("a", &["device", "list"]);
+    assert!(!text.contains("信任名單變動"), "{text}");
+    assert!(t.ok("a", &["device", "notices"])["notices"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // 手動同步：已是最新
+    let s = t.ok("a", &["device", "sync"]);
+    assert_eq!(s["ran"], true);
+    assert_eq!(s["added"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn d21_invite_text_output_cancel_and_single_device_sync() {
+    let t = T::new();
+    t.ok("a", &["init"]);
+    // 尚未設定保管庫：無法邀請
+    let r = t.cli("a", &["device", "invite"]);
+    assert_eq!(r.code, 3, "{}", r.stdout);
+    t.ok("a", &["storage", "add", "--url", &t.url()]);
+    // 只有本機一台：同步不執行，exit 0
+    let s = t.ok("a", &["device", "sync"]);
+    assert_eq!(s["ran"], false);
+
+    // 文字輸出：含保管庫位址、邀請碼與下一步指令；不含任何金鑰字樣
+    let r = cli_text(&t, "a", &["device", "invite"]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains(&format!("保管庫位址：{}", t.url())));
+    assert!(r.stdout.contains("amagi-sync device join --url"));
+    assert!(r.stdout.contains("本機沒有已登記的專案"));
+    assert!(!r.stdout.contains("AGE-SECRET-KEY") && !r.stdout.contains("AMAGI-DEVICE-SECRET"));
+    let code = r
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("邀請碼："))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(code.len(), 29);
+
+    // 取消：以裝置 ID 指定
+    let list = t.ok("a", &["device", "invites"]);
+    let dev = list["invites"][0]["device_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c = t.ok("a", &["device", "invite-cancel", &dev]);
+    assert_eq!(c["device_id"], dev.as_str());
+    assert_eq!(c["pending"], Value::Null);
+    assert!(t.ok("a", &["device", "invites"])["invites"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let devices = t.ok("a", &["device", "list"]);
+    let role = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["device_id"] == dev.as_str())
+        .unwrap()["role"]
+        .clone();
+    assert_eq!(role, "revoked");
+    // 已取消的邀請碼無法使用；不存在的邀請無法取消
+    let r = t.cli_in(
+        "c",
+        &["device", "join", "--url", &t.url()],
+        &format!("{code}\n"),
+    );
+    assert_eq!(r.code, 3);
+    assert!(r.json["error"]
+        .as_str()
+        .unwrap()
+        .contains("找不到這組邀請碼"));
+    assert!(!t.home("c").join("config.json").exists());
+    assert_eq!(t.cli("a", &["device", "invite-cancel", &dev]).code, 3);
+    let n = t.ok("a", &["device", "notices"]);
+    assert_eq!(n["notices"][0]["kind"], "invite_cancelled");
+
+    // 連不上保管庫時取消（r2 審查 F1）：只登記，不撤銷；文字不可說成已撤銷
+    let inv = t.ok("a", &["device", "invite"]);
+    let dev = inv["device_id"].as_str().unwrap().to_string();
+    let away = t.root.join("vault-away.git");
+    std::fs::rename(&t.remote, &away).unwrap();
+    let (code, text) = t.text("a", &["device", "invite-cancel", &dev]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("已登記取消") && text.contains("尚未撤銷"),
+        "{text}"
+    );
+    assert!(!text.contains("已取消邀請"), "{text}");
+    let role_of = |id: &str| {
+        t.ok("a", &["device", "list"])["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["device_id"] == id)
+            .unwrap()["role"]
+            .clone()
+    };
+    assert_eq!(role_of(&dev), "device");
+    let list = t.ok("a", &["device", "invites"]);
+    assert_eq!(list["invites"][0]["cancel_requested"], true);
+    let (_, text) = t.text("a", &["device", "invites"]);
+    assert!(text.contains("取消中"), "{text}");
+    // 連上後的同步完成取消：刪除邀請包，接著才撤銷
+    std::fs::rename(&away, &t.remote).unwrap();
+    let s = t.ok("a", &["device", "sync"]);
+    assert_eq!(s["invites_cancelled"], serde_json::json!([dev]));
+    assert_eq!(role_of(&dev), "revoked");
+    assert!(t.ok("a", &["device", "invites"])["invites"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+// ───────────── r1 審查 R3／R6／R7 ─────────────
+
+#[test]
+fn d21_attach_existing_clone_by_name_push_note_and_revoke_lists_introduced() {
+    let t = T::new();
+    t.ok("a", &["init"]);
+    t.ok("a", &["storage", "add", "--url", &t.url()]);
+    let repo = t.root.join("demo-proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    t.g(&repo, &["init", "-q", "-b", "main"]);
+    t.commit(&repo, "README.md", b"synthetic\n");
+    let pid = t.ok("a", &["project", "add", "--repo", repo.to_str().unwrap()])["project_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pushed = t.ok("a", &["push", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(pushed["trust_published"], false, "單機沒有信任清單檔要發布");
+
+    // A 邀請 C；C 加入
+    let inv = t.ok("a", &["device", "invite"]);
+    let c_id = inv["device_id"].as_str().unwrap().to_string();
+    let join = |dev: &str, code: &str| {
+        let r = t.cli_in(
+            dev,
+            &["device", "join", "--url", &t.url()],
+            &format!("{code}\n"),
+        );
+        assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    };
+    join("c", inv["code"].as_str().unwrap());
+
+    // C 這台早就有同一專案的 clone：以名稱接上，不必取回到新資料夾，也不必抄專案 ID
+    let clone = t.root.join("demo-clone-on-c");
+    t.g(
+        &t.root,
+        &[
+            "clone",
+            "-q",
+            repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let (code, text) = t.text(
+        "c",
+        &[
+            "project",
+            "add",
+            "--name",
+            "demo-proj",
+            "--repo",
+            clone.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(&pid) && text.contains("已接上"), "{text}");
+    let listed = t.ok("c", &["project", "list"]);
+    assert_eq!(listed["projects"][0]["project_id"], pid.as_str());
+    let (code, text) = t.text("c", &["pull", "--repo", clone.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("已是最新"), "{text}");
+    assert!(t.ok("c", &["project", "available"])["projects"][0]["registered_at"].is_string());
+
+    // C 再邀請 D；D 加入。A 經由 C 的清單得知 D
+    let inv2 = t.ok("c", &["device", "invite"]);
+    let d_id = inv2["device_id"].as_str().unwrap().to_string();
+    join("d", inv2["code"].as_str().unwrap());
+    t.ok("a", &["device", "sync"]);
+
+    // A 撤銷 C：D 不連帶撤銷，但輸出列出「C 曾引入 D」
+    let r = t.ok("a", &["device", "revoke", &c_id]);
+    assert_eq!(r["introduced"], serde_json::json!([d_id]));
+    let roles: Vec<(String, String)> = t.ok("a", &["device", "list"])["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["device_id"].as_str().unwrap().to_string(),
+                d["role"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        roles.contains(&(c_id.clone(), "revoked".to_string())),
+        "{roles:?}"
+    );
+    assert!(
+        roles.contains(&(d_id.clone(), "device".to_string())),
+        "{roles:?}"
+    );
+    // 撤銷 D：本機沒有它引入其他裝置的紀錄——不列清單，但註明這份紀錄可能不完整
+    let (code, text) = t.text("a", &["device", "revoke", &d_id]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("逐一執行"), "{text}");
+    assert!(text.contains("紀錄可能不完整"), "{text}");
+}
+
+#[test]
+fn d21_attach_by_name_verifies_shared_history_and_rejects_unused_options() {
+    let t = T::new();
+    t.ok("a", &["init"]);
+    t.ok("a", &["storage", "add", "--url", &t.url()]);
+    let repo = t.root.join("demo-proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    t.g(&repo, &["init", "-q", "-b", "main"]);
+    t.commit(&repo, "README.md", b"synthetic\n");
+    let repo_s = repo.to_str().unwrap();
+    t.ok("a", &["project", "add", "--repo", repo_s]);
+    t.ok("a", &["push", "--repo", repo_s]);
+    let inv = t.ok("a", &["device", "invite"]);
+    let r = t.cli_in(
+        "c",
+        &["device", "join", "--url", &t.url()],
+        &format!("{}\n", inv["code"].as_str().unwrap()),
+    );
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+
+    // 以名稱接上時，分支與 tag 依保管庫登記：帶了用不上的選項要明講，不靜默忽略
+    let clone = t.root.join("demo-clone-on-c");
+    t.g(&t.root, &["clone", "-q", repo_s, clone.to_str().unwrap()]);
+    let clone_s = clone.to_str().unwrap();
+    for extra in [
+        vec!["--tag", "v1"],
+        vec!["--branch", "main", "--branch", "dev"],
+    ] {
+        let mut args = vec!["project", "add", "--name", "demo-proj", "--repo", clone_s];
+        args.extend(extra);
+        let r = t.cli("c", &args);
+        assert_eq!(r.code, 3, "{}", r.stdout);
+        assert!(
+            r.json["error"]
+                .as_str()
+                .unwrap()
+                .contains("以 --name 接上時"),
+            "{}",
+            r.stdout
+        );
+    }
+    // 接錯資料夾：毫無關係的另一個專案。被擋下，登記不留
+    let wrong = t.root.join("unrelated-on-c");
+    std::fs::create_dir_all(&wrong).unwrap();
+    t.g(&wrong, &["init", "-q", "-b", "main"]);
+    t.commit(&wrong, "other.txt", b"something else entirely\n");
+    let r = t.cli(
+        "c",
+        &[
+            "project",
+            "add",
+            "--name",
+            "demo-proj",
+            "--repo",
+            wrong.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 3, "{}", r.stdout);
+    assert!(
+        r.json["error"].as_str().unwrap().contains("沒有共同歷史"),
+        "{}",
+        r.stdout
+    );
+    assert!(t.ok("c", &["project", "list"])["projects"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(t.ok("c", &["project", "available"])["projects"][0]["registered_at"].is_null());
+    // 正確的資料夾仍可接上
+    t.ok(
+        "c",
+        &["project", "add", "--name", "demo-proj", "--repo", clone_s],
+    );
+}
+
+#[test]
+fn d21_failed_and_batch_commands_also_say_when_the_trust_list_was_published() {
+    let t = T::new();
+    let (repo, _pid) = t.pair();
+    let repo_s = repo.to_str().unwrap();
+    // pair() 之後 A 有一份待發布的信任清單檔：批次 Push 開始前另外發布了它，結果要交代
+    let (code, text) = t.text("a", &["batch", "push", "--repo", repo_s]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("另已發布本機的信任清單檔"), "{text}");
+    let r = t.cli("a", &["batch", "push", "--repo", repo_s]);
+    assert!(r.json.get("trust_published").is_none(), "{}", r.stdout);
+
+    // A 再加入一台 C：又有一份待發布的清單檔。Push 一個沒登記的資料夾——指令出錯，但清單檔已先發布
+    t.ok("c", &["init"]);
+    let export = t.cli("c", &["device", "export"]);
+    let file = t.root.join("c.device.json");
+    std::fs::write(&file, export.stdout.trim()).unwrap();
+    let fp = t.ok("c", &["device", "show"])["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.ok(
+        "a",
+        &[
+            "device",
+            "add",
+            file.to_str().unwrap(),
+            "--fingerprint",
+            &fp,
+        ],
+    );
+    let stray = t.root.join("not-registered");
+    std::fs::create_dir_all(&stray).unwrap();
+    t.g(&stray, &["init", "-q", "-b", "main"]);
+    t.commit(
+        &stray, "x.txt", b"x
+",
+    );
+    let r = t.cli("a", &["push", "--repo", stray.to_str().unwrap()]);
+    assert_eq!(r.code, 3, "{}", r.stdout);
+    assert!(r.json["error"].is_string(), "{}", r.stdout);
+    assert_eq!(r.json["trust_published"], true, "{}", r.stdout);
+    // 已無待發布的清單檔：同樣的錯誤不再帶這個欄位
+    let r = t.cli("a", &["push", "--repo", stray.to_str().unwrap()]);
+    assert_eq!(r.code, 3);
+    assert!(r.json.get("trust_published").is_none(), "{}", r.stdout);
+}
+
+#[test]
+fn d21_cancel_text_says_separately_whether_other_computers_were_told() {
+    let t = T::new();
+    t.ok("a", &["init"]);
+    t.ok("a", &["storage", "add", "--url", &t.url()]);
+    let invite_dev = |t: &T| -> String {
+        assert_eq!(cli_text(t, "a", &["device", "invite"]).code, 0);
+        let list = t.ok("a", &["device", "invites"]);
+        list["invites"][0]["device_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // 全部完成：已撤銷，其他電腦下次同步時會得知
+    let dev = invite_dev(&t);
+    let r = cli_text(&t, "a", &["device", "invite-cancel", &dev]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("並撤銷替它產生的裝置") && r.stdout.contains("其他電腦下次同步時會得知"),
+        "{}",
+        r.stdout
+    );
+    // 刪除邀請包成功、之後的發布一律被拒：已在本機撤銷，但撤銷尚未通知其他電腦（r3 審查 G4）
+    let dev = invite_dev(&t);
+    let hooks = t.remote.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let dir = hooks.to_str().unwrap().replace('\\', "/");
+    t.git()
+        .run_ok(&t.remote, &["config", "core.hooksPath", &dir])
+        .unwrap();
+    std::fs::write(
+        hooks.join("pre-receive"),
+        "#!/bin/sh\nn=$(cat push-count 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > push-count\n[ \"$n\" -le 1 ] && exit 0\nexit 1\n",
+    )
+    .unwrap();
+    let r = cli_text(&t, "a", &["device", "invite-cancel", &dev]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("在本機撤銷") && r.stdout.contains("還無法確認其他電腦已得知"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        !r.stdout.contains("其他電腦下次同步時會得知") && !r.stdout.contains("尚未撤銷"),
+        "{}",
+        r.stdout
+    );
+    std::fs::remove_dir_all(&hooks).unwrap();
+    let s = t.ok("a", &["device", "sync"]);
+    assert_eq!(s["published"], true);
+    // 離線時先手動撤銷、再取消：取消尚未完成，但裝置已撤銷，不可說成尚未撤銷（r4 審查 H3）
+    let dev = invite_dev(&t);
+    let away = t.root.join("vault-away");
+    std::fs::rename(&t.remote, &away).unwrap();
+    assert_eq!(cli_text(&t, "a", &["device", "revoke", &dev]).code, 0);
+    let r = cli_text(&t, "a", &["device", "invite-cancel", &dev]);
+    std::fs::rename(&away, &t.remote).unwrap();
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("已登記取消") && r.stdout.contains("已在本機撤銷"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        !r.stdout.contains("尚未撤銷") && !r.stdout.contains("device revoke"),
+        "{}",
+        r.stdout
+    );
+    // 本機紀錄還在不代表邀請包還在保管庫：不斷言（r5 審查 I2）
+    assert!(!r.stdout.contains("尚未從保管庫移除"), "{}", r.stdout);
 }

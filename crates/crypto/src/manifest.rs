@@ -60,6 +60,10 @@ pub struct ManifestPayload {
     pub operation_id: String,
     /// Unix 秒；僅供顯示，不參與新舊判斷
     pub created_at: u64,
+    /// 專案顯示名稱（發布端的 repo 資料夾名；D21）。僅供其他裝置列出可取回專案時顯示，
+    /// 不參與任何驗證或路徑決定。舊版發布的 manifest 沒有此欄位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
 }
 
 /// 簽章信封。`payload_json` 以原始字串保存，驗簽不需重新序列化。
@@ -128,6 +132,11 @@ pub(crate) fn is_safe_short_name(b: &str) -> bool {
             .all(|c| !c.starts_with('.') && !c.ends_with(".lock"))
 }
 
+/// 顯示名稱：非空、至多 200 個字元、不含控制字元。只供顯示，不得用於組路徑。
+pub fn is_display_name(n: &str) -> bool {
+    !n.is_empty() && n.chars().count() <= 200 && !n.chars().any(char::is_control)
+}
+
 fn bad(msg: impl Into<String>) -> CryptoError {
     CryptoError::BadManifest(msg.into())
 }
@@ -146,6 +155,11 @@ impl ManifestPayload {
         }
         if !is_uuid(&self.device_id) || !is_uuid(&self.operation_id) {
             return Err(bad("device_id 或 operation_id 格式錯誤"));
+        }
+        if let Some(n) = &self.project_name {
+            if !is_display_name(n) {
+                return Err(bad("project_name 格式錯誤"));
+            }
         }
         match (self.generation, &self.previous_manifest_digest) {
             (0, _) => return Err(bad("generation 不得為 0")),

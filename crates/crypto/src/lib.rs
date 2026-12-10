@@ -1,5 +1,6 @@
 //! Amagi Sync 加密層。只使用成熟 library：`age`（X25519）與 `ed25519-dalek`；不自行設計演算法。
 
+mod invite;
 mod keys;
 mod manifest;
 mod stream;
@@ -7,10 +8,13 @@ mod trust;
 
 use thiserror::Error;
 
+pub use invite::{
+    open_invite, seal_invite, InviteCode, OpenedInvite, INVITE_VERSION, MAX_INVITE_BYTES,
+};
 pub use keys::{validate_device_id, DevicePublic, DeviceSecret};
 pub use manifest::{
-    check_follows, check_refs_follow, check_successor, open, seal, ManifestPayload, ObjectEntry,
-    ObjectKind, VerifiedManifest, MAX_MANIFEST_BYTES, SCHEMA_VERSION,
+    check_follows, check_refs_follow, check_successor, is_display_name, open, seal,
+    ManifestPayload, ObjectEntry, ObjectKind, VerifiedManifest, MAX_MANIFEST_BYTES, SCHEMA_VERSION,
 };
 pub use stream::{
     decrypt_bytes, decrypt_bytes_checked, decrypt_stream, encrypt_bytes, encrypt_stream,
@@ -52,4 +56,10 @@ pub enum CryptoError {
     NotARecipient,
     #[error("信任清單檔格式錯誤：{0}")]
     BadTrustBundle(String),
+    #[error("邀請碼格式錯誤：請確認共 25 個字元且沒有打錯")]
+    BadInviteCode,
+    #[error("邀請包無效：{0}")]
+    BadInvite(String),
+    #[error("邀請已過期：請在已加入的電腦上重新邀請")]
+    InviteExpired,
 }

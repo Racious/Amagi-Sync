@@ -23,7 +23,33 @@ use thiserror::Error;
 
 pub use lock::SyncLock;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+
+/// v5（D21）：信任清單檔的處理紀錄、信任變動通知、雜項設定值。三張都是新表，不動既有資料。
+const SCHEMA_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS trust_files(
+  device_id    TEXT PRIMARY KEY,
+  blob         TEXT NOT NULL,
+  outcome      TEXT NOT NULL CHECK(outcome IN ('imported','skipped')),
+  processed_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS trust_events(
+  event_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  at               INTEGER NOT NULL,
+  kind             TEXT NOT NULL CHECK(kind IN (
+                     'device_added','recovery_added','device_revoked','self_revoked',
+                     'invite_used','invite_expired','invite_cancelled')),
+  device_id        TEXT NOT NULL,
+  source_device_id TEXT,
+  acknowledged     INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS meta(
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+"#;
 
 /// v4（D20）：信任錨點、首次信任來源、已接受的已撤銷簽署者版本；`operations` 加入 `accept_revoked`。
 /// SQLite 無法修改 CHECK 條件，`operations` 以「建新表 → 依 rowid 複製 → 換名」重建（沒有其他表參照它）。
@@ -246,6 +272,91 @@ pub struct TrustAnchor {
     pub tags: Vec<String>,
     /// 簽署信任清單檔的裝置
     pub signer_device_id: String,
+}
+
+/// 信任清單檔（`trust/<device_id>.age`）某一版內容的處理結果（D21）。
+/// 只記「同一份內容不必再處理」的結果；簽署者尚未受信任等日後可能改變的情況不記錄。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustFileOutcome {
+    /// 已驗證並併入本機可信清單（含「內容與本機相同、無變更」）
+    Imported,
+    /// 這份內容永遠不會被採用（解不開、格式錯誤、簽署者已撤銷等）
+    Skipped,
+}
+
+impl TrustFileOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            TrustFileOutcome::Imported => "imported",
+            TrustFileOutcome::Skipped => "skipped",
+        }
+    }
+    fn parse(s: &str) -> Res<TrustFileOutcome> {
+        Ok(match s {
+            "imported" => TrustFileOutcome::Imported,
+            "skipped" => TrustFileOutcome::Skipped,
+            _ => return Err(JournalError::Invalid(format!("未知信任清單檔結果 {s}"))),
+        })
+    }
+}
+
+/// 信任變動通知的種類（D21）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustEventKind {
+    /// 經其他裝置的信任清單檔得知並加入的裝置
+    DeviceAdded,
+    /// 經其他裝置的信任清單檔得知並加入的復原金鑰
+    RecoveryAdded,
+    /// 經其他裝置的信任清單檔得知並撤銷的裝置
+    DeviceRevoked,
+    /// 其他裝置的信任清單檔把本機列為已撤銷（該檔不會被採用）
+    SelfRevoked,
+    /// 本機發出的邀請已被使用
+    InviteUsed,
+    /// 本機發出的邀請逾期未使用，已自動作廢
+    InviteExpired,
+    /// 本機發出的邀請已被取消
+    InviteCancelled,
+}
+
+impl TrustEventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TrustEventKind::DeviceAdded => "device_added",
+            TrustEventKind::RecoveryAdded => "recovery_added",
+            TrustEventKind::DeviceRevoked => "device_revoked",
+            TrustEventKind::SelfRevoked => "self_revoked",
+            TrustEventKind::InviteUsed => "invite_used",
+            TrustEventKind::InviteExpired => "invite_expired",
+            TrustEventKind::InviteCancelled => "invite_cancelled",
+        }
+    }
+    fn parse(s: &str) -> Res<TrustEventKind> {
+        Ok(match s {
+            "device_added" => TrustEventKind::DeviceAdded,
+            "recovery_added" => TrustEventKind::RecoveryAdded,
+            "device_revoked" => TrustEventKind::DeviceRevoked,
+            "self_revoked" => TrustEventKind::SelfRevoked,
+            "invite_used" => TrustEventKind::InviteUsed,
+            "invite_expired" => TrustEventKind::InviteExpired,
+            "invite_cancelled" => TrustEventKind::InviteCancelled,
+            _ => return Err(JournalError::Invalid(format!("未知信任通知種類 {s}"))),
+        })
+    }
+}
+
+/// 一筆信任變動通知。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustEvent {
+    pub event_id: i64,
+    /// Unix 秒
+    pub at: i64,
+    pub kind: TrustEventKind,
+    /// 受影響的裝置（或復原金鑰）
+    pub device_id: String,
+    /// 消息來源：簽署該信任清單檔的裝置；本機自己的動作為 `None`
+    pub source_device_id: Option<String>,
+    pub acknowledged: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,6 +588,14 @@ impl Journal {
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
+        if v < 5 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(SCHEMA_V5)?;
+            tx.pragma_update(None, "user_version", 5)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -600,6 +719,17 @@ impl Journal {
         )?;
         insert_refs(&tx, project_id, branches, tags)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// 把整個資料庫寫成 `dest` 的一致快照（`VACUUM INTO`；`dest` 不可已存在）。
+    ///
+    /// 供「接上既有資料夾」在暫存的副本上試登記並驗證，正式資料在驗證通過前完全不動（r3 審查 G3）。
+    pub fn copy_to(&self, dest: &Path) -> Res<()> {
+        let dest = dest.to_str().ok_or_else(|| {
+            JournalError::Invalid(format!("路徑不是有效的 UTF-8：{}", dest.display()))
+        })?;
+        self.conn.execute("VACUUM INTO ?1", params![dest])?;
         Ok(())
     }
 
@@ -766,6 +896,37 @@ impl Journal {
         manifest_digest: &str,
         storage_head: &str,
     ) -> Res<()> {
+        self.write_trust(project_id, generation, manifest_digest, storage_head, None)
+    }
+
+    /// 同 [`Self::record_trust`]，並在**同一筆交易**內記下首次信任的來源（經錨點或 TOFU；只記第一次）。
+    ///
+    /// 兩者分開寫時，若信任點已寫入而來源未寫入，之後的驗證就不再是「首次」，來源永遠補不回（r5 審查 I3）。
+    pub fn record_trust_first(
+        &mut self,
+        project_id: &str,
+        generation: u64,
+        manifest_digest: &str,
+        storage_head: &str,
+        via_anchor: bool,
+    ) -> Res<()> {
+        self.write_trust(
+            project_id,
+            generation,
+            manifest_digest,
+            storage_head,
+            Some(via_anchor),
+        )
+    }
+
+    fn write_trust(
+        &mut self,
+        project_id: &str,
+        generation: u64,
+        manifest_digest: &str,
+        storage_head: &str,
+        first_via_anchor: Option<bool>,
+    ) -> Res<()> {
         if generation == 0 || !is_digest(manifest_digest) {
             return Err(invalid("generation 或 manifest digest 格式錯誤"));
         }
@@ -803,6 +964,12 @@ impl Journal {
                updated_at=excluded.updated_at",
             params![project_id, g, manifest_digest, storage_head, now()],
         )?;
+        if let Some(via_anchor) = first_via_anchor {
+            tx.execute(
+                "INSERT OR IGNORE INTO first_trust(project_id,via_anchor,recorded_at) VALUES(?1,?2,?3)",
+                params![project_id, i64::from(via_anchor), now()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1061,6 +1228,127 @@ impl Journal {
             )
             .optional()?
             .map(|v| v == 1))
+    }
+
+    // ───────────── 信任清單檔與信任變動通知（D21） ─────────────
+
+    /// 某裝置的信任清單檔上次處理的內容（blob ID）與結果；從未處理過為 `None`。
+    pub fn trust_file(&self, device_id: &str) -> Res<Option<(String, TrustFileOutcome)>> {
+        self.conn
+            .query_row(
+                "SELECT blob, outcome FROM trust_files WHERE device_id=?1",
+                params![device_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(b, o)| Ok((b, TrustFileOutcome::parse(&o)?)))
+            .transpose()
+    }
+
+    /// 記錄某裝置的信任清單檔這一版內容已處理（每台裝置只留最新一筆）。
+    pub fn record_trust_file(
+        &self,
+        device_id: &str,
+        blob: &str,
+        outcome: TrustFileOutcome,
+    ) -> Res<()> {
+        if !is_uuid(device_id) {
+            return Err(invalid("device_id 格式錯誤"));
+        }
+        check_sha(blob, "blob")?;
+        self.conn.execute(
+            "INSERT INTO trust_files(device_id,blob,outcome,processed_at) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(device_id) DO UPDATE SET blob=?2, outcome=?3, processed_at=?4",
+            params![device_id, blob, outcome.as_str(), now()],
+        )?;
+        Ok(())
+    }
+
+    /// 新增一筆信任變動通知。
+    pub fn add_trust_event(
+        &self,
+        kind: TrustEventKind,
+        device_id: &str,
+        source_device_id: Option<&str>,
+    ) -> Res<()> {
+        if !is_uuid(device_id) || source_device_id.is_some_and(|s| !is_uuid(s)) {
+            return Err(invalid("device_id 格式錯誤"));
+        }
+        self.conn.execute(
+            "INSERT INTO trust_events(at,kind,device_id,source_device_id) VALUES(?1,?2,?3,?4)",
+            params![now(), kind.as_str(), device_id, source_device_id],
+        )?;
+        Ok(())
+    }
+
+    /// 信任變動通知，舊到新。`only_unacknowledged` 為真時只列尚未確認者。
+    pub fn trust_events(&self, only_unacknowledged: bool) -> Res<Vec<TrustEvent>> {
+        let sql = if only_unacknowledged {
+            "SELECT event_id,at,kind,device_id,source_device_id,acknowledged FROM trust_events \
+             WHERE acknowledged=0 ORDER BY event_id"
+        } else {
+            "SELECT event_id,at,kind,device_id,source_device_id,acknowledged FROM trust_events \
+             ORDER BY event_id"
+        };
+        let mut st = self.conn.prepare(sql)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(event_id, at, kind, device_id, source, ack)| {
+                Ok(TrustEvent {
+                    event_id,
+                    at,
+                    kind: TrustEventKind::parse(&kind)?,
+                    device_id,
+                    source_device_id: source,
+                    acknowledged: ack == 1,
+                })
+            })
+            .collect()
+    }
+
+    /// 把 `up_to_event_id`（含）之前的通知標為已確認；回傳本次標記的筆數。
+    /// 以編號為界：確認當下之後才產生的通知不會被一併帶過。
+    pub fn acknowledge_trust_events(&self, up_to_event_id: i64) -> Res<usize> {
+        Ok(self.conn.execute(
+            "UPDATE trust_events SET acknowledged=1 WHERE acknowledged=0 AND event_id<=?1",
+            params![up_to_event_id],
+        )?)
+    }
+
+    // ───────────── 雜項設定值 ─────────────
+
+    pub fn meta(&self, key: &str) -> Res<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key=?1", params![key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Res<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_meta(&self, key: &str) -> Res<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key=?1", params![key])?;
+        Ok(())
     }
 
     // ───────────── 已接受的已撤銷簽署者版本（D20） ─────────────

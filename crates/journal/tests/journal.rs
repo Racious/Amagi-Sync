@@ -39,12 +39,13 @@ fn setup(tmp: &Path) -> Journal {
 fn schema_is_created_once_and_reopens() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("amagi.db");
-    // D18：user_version 由 1 升為 2（新增 tag allowlist 表）；D19：再升為 3（已發布狀態快取）；D20：再升為 4
+    // D18：user_version 由 1 升為 2（新增 tag allowlist 表）；D19：再升為 3（已發布狀態快取）；D20：再升為 4；
+    // D21：再升為 5（信任清單檔處理紀錄、信任變動通知、雜項設定值）
     let j = Journal::open(&path).unwrap();
-    assert_eq!(j.schema_version().unwrap(), 4);
+    assert_eq!(j.schema_version().unwrap(), 5);
     drop(j);
     let j = Journal::open(&path).unwrap();
-    assert_eq!(j.schema_version().unwrap(), 4);
+    assert_eq!(j.schema_version().unwrap(), 5);
 }
 
 #[test]
@@ -364,7 +365,7 @@ fn g07_v1_database_upgrades_to_v2_keeping_data() {
     }
     let mut j = Journal::open(&path).unwrap();
     // D19：v1 一路升到目前版本 3（原為 2）；D20：再升為 4
-    assert_eq!(j.schema_version().unwrap(), 4);
+    assert_eq!(j.schema_version().unwrap(), 5);
     let p = j.project(P1).unwrap().unwrap();
     assert_eq!(p.branches, vec!["main".to_string()]);
     assert!(p.tags.is_empty());
@@ -480,7 +481,7 @@ fn t08_v2_database_upgrades_to_v3_keeping_data() {
         .unwrap();
     }
     let mut j = Journal::open(&path).unwrap();
-    assert_eq!(j.schema_version().unwrap(), 4);
+    assert_eq!(j.schema_version().unwrap(), 5);
     let p = j.project(P1).unwrap().unwrap();
     assert_eq!(p.branches, vec!["main".to_string()]);
     assert_eq!(p.tags, vec!["v1".to_string()]);
@@ -601,7 +602,7 @@ fn d20_v3_database_upgrades_to_v4_keeping_data_and_operations() {
             .is_err());
     }
     let mut j = Journal::open(&path).unwrap();
-    assert_eq!(j.schema_version().unwrap(), 4);
+    assert_eq!(j.schema_version().unwrap(), 5);
     assert_eq!(j.trust(P1).unwrap().unwrap().generation, 3);
     assert_eq!(j.published_cache(P1).unwrap().unwrap().generation, 3);
     let h = j.history(P1).unwrap();
@@ -704,4 +705,177 @@ fn d20_first_trust_origin_and_revoked_acceptances() {
     assert!(j.accept_revoked(P1, OP2, &[], "x").is_err());
     assert!(j.accept_revoked(P1, OP2, &[(0, dg(1))], "x").is_err());
     assert!(j.operation(OP2).unwrap().is_none());
+}
+
+// ───────────── D21：信任清單檔處理紀錄、信任變動通知、雜項設定值 ─────────────
+
+const D1: &str = "dddddddd-0000-4000-8000-000000000001";
+const D2: &str = "dddddddd-0000-4000-8000-000000000002";
+
+#[test]
+fn d21_v4_database_upgrades_to_v5_keeping_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("amagi.db");
+    {
+        let j = setup(tmp.path());
+        j.begin_op(OP1, P1, OpKind::Push).unwrap();
+    }
+    // 模擬 v4 資料庫：移除 v5 的表、退回版本號
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "DROP TABLE trust_files; DROP TABLE trust_events; DROP TABLE meta; PRAGMA user_version=4;",
+        )
+        .unwrap();
+    }
+    let j = Journal::open(&path).unwrap();
+    assert_eq!(j.schema_version().unwrap(), 5);
+    // 既有資料原封不動
+    assert_eq!(j.projects().unwrap().len(), 1);
+    assert_eq!(j.unfinished_ops().unwrap().len(), 1);
+    // 新表可讀寫
+    assert_eq!(j.trust_file(D1).unwrap(), None);
+    assert!(j.trust_events(false).unwrap().is_empty());
+    assert_eq!(j.meta("k").unwrap(), None);
+}
+
+#[test]
+fn d21_trust_file_records_keep_only_the_latest_per_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let j = setup(tmp.path());
+    assert_eq!(j.trust_file(D1).unwrap(), None);
+    j.record_trust_file(D1, &sha(1), TrustFileOutcome::Skipped)
+        .unwrap();
+    assert_eq!(
+        j.trust_file(D1).unwrap(),
+        Some((sha(1), TrustFileOutcome::Skipped))
+    );
+    j.record_trust_file(D1, &sha(2), TrustFileOutcome::Imported)
+        .unwrap();
+    assert_eq!(
+        j.trust_file(D1).unwrap(),
+        Some((sha(2), TrustFileOutcome::Imported))
+    );
+    // 各裝置互不影響
+    assert_eq!(j.trust_file(D2).unwrap(), None);
+    // 格式錯誤的輸入一律拒絕
+    assert!(j
+        .record_trust_file("not-a-uuid", &sha(1), TrustFileOutcome::Imported)
+        .is_err());
+    assert!(j
+        .record_trust_file(D2, "zz", TrustFileOutcome::Imported)
+        .is_err());
+    assert_eq!(j.trust_file(D2).unwrap(), None);
+}
+
+#[test]
+fn d21_trust_events_are_ordered_and_acknowledged_up_to_an_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let j = setup(tmp.path());
+    j.add_trust_event(TrustEventKind::DeviceAdded, D1, Some(D2))
+        .unwrap();
+    j.add_trust_event(TrustEventKind::InviteUsed, D1, None)
+        .unwrap();
+    j.add_trust_event(TrustEventKind::DeviceRevoked, D2, Some(D1))
+        .unwrap();
+    let all = j.trust_events(false).unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all.windows(2).all(|w| w[0].event_id < w[1].event_id));
+    assert_eq!(all[0].kind, TrustEventKind::DeviceAdded);
+    assert_eq!(all[0].device_id, D1);
+    assert_eq!(all[0].source_device_id.as_deref(), Some(D2));
+    assert_eq!(all[1].kind, TrustEventKind::InviteUsed);
+    assert_eq!(all[1].source_device_id, None);
+    assert!(all.iter().all(|e| !e.acknowledged && e.at > 0));
+
+    // 確認到第 2 筆為止：之後產生的第 3 筆不受影響
+    assert_eq!(j.acknowledge_trust_events(all[1].event_id).unwrap(), 2);
+    assert_eq!(j.acknowledge_trust_events(all[1].event_id).unwrap(), 0);
+    let pending = j.trust_events(true).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].event_id, all[2].event_id);
+    assert_eq!(
+        j.trust_events(false)
+            .unwrap()
+            .iter()
+            .filter(|e| e.acknowledged)
+            .count(),
+        2
+    );
+    // 每一種通知都能寫入並讀回
+    for kind in [
+        TrustEventKind::DeviceAdded,
+        TrustEventKind::RecoveryAdded,
+        TrustEventKind::DeviceRevoked,
+        TrustEventKind::SelfRevoked,
+        TrustEventKind::InviteUsed,
+        TrustEventKind::InviteExpired,
+        TrustEventKind::InviteCancelled,
+    ] {
+        j.add_trust_event(kind, D1, None).unwrap();
+        assert_eq!(j.trust_events(false).unwrap().last().unwrap().kind, kind);
+    }
+    // 格式錯誤的裝置 ID
+    assert!(j
+        .add_trust_event(TrustEventKind::DeviceAdded, "x", None)
+        .is_err());
+    assert!(j
+        .add_trust_event(TrustEventKind::DeviceAdded, D1, Some("x"))
+        .is_err());
+}
+
+#[test]
+fn d21_meta_set_get_delete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let j = setup(tmp.path());
+    assert_eq!(j.meta("a").unwrap(), None);
+    j.set_meta("a", "1").unwrap();
+    j.set_meta("b", "x").unwrap();
+    j.set_meta("a", "2").unwrap();
+    assert_eq!(j.meta("a").unwrap().as_deref(), Some("2"));
+    assert_eq!(j.meta("b").unwrap().as_deref(), Some("x"));
+    j.delete_meta("a").unwrap();
+    j.delete_meta("a").unwrap();
+    assert_eq!(j.meta("a").unwrap(), None);
+    assert_eq!(j.meta("b").unwrap().as_deref(), Some("x"));
+}
+
+#[test]
+fn d21_copy_to_makes_an_independent_snapshot() {
+    // r3 審查 G3：接上既有資料夾時在副本上試登記，正式資料不受影響
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = setup(tmp.path());
+    j.record_anchors(&[anchor(P2, 3, 3)]).unwrap();
+    let copy = tmp.path().join("copy.db");
+    j.copy_to(&copy).unwrap();
+    let mut c = Journal::open(&copy).unwrap();
+    assert!(c.project(P1).unwrap().is_some());
+    assert_eq!(c.anchor(P2).unwrap().unwrap().generation, 3);
+    c.add_project_refs(P2, S1, &abs(tmp.path(), "repo2"), &["main"], &[])
+        .unwrap();
+    assert!(c.project(P2).unwrap().is_some());
+    assert_eq!(j.project(P2).unwrap(), None);
+    // 目的地已存在時不覆蓋
+    assert!(j.copy_to(&copy).is_err());
+}
+
+/// 首次信任的來源與信任點同一筆交易寫入（r5 審查 I3）：寫入被拒時兩者都不留；之後成功時兩者一起出現。
+#[test]
+fn d21_first_trust_origin_is_written_together_with_the_trust_point() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = setup(tmp.path());
+    // 信任點寫入被拒（格式錯誤）：來源也不留
+    assert!(j.record_trust_first(P1, 0, &dg(1), &sha(1), true).is_err());
+    assert!(j.trust(P1).unwrap().is_none());
+    assert_eq!(j.first_trust_via_anchor(P1).unwrap(), None);
+    // 成功：兩者一起出現
+    j.record_trust_first(P1, 3, &dg(3), &sha(3), true).unwrap();
+    assert_eq!(j.trust(P1).unwrap().unwrap().generation, 3);
+    assert_eq!(j.first_trust_via_anchor(P1).unwrap(), Some(true));
+    // 回滾被拒：信任點不變
+    assert!(j.record_trust_first(P1, 2, &dg(2), &sha(4), false).is_err());
+    assert_eq!(j.trust(P1).unwrap().unwrap().generation, 3);
+    // 只記第一次
+    j.record_trust_first(P1, 4, &dg(4), &sha(4), false).unwrap();
+    assert_eq!(j.first_trust_via_anchor(P1).unwrap(), Some(true));
 }

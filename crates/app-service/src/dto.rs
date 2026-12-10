@@ -1,7 +1,7 @@
 //! 可序列化的結果型別，供桌面程式（Tauri commands）使用。
 //!
 //! 核心 crate（sync-core、journal）不依賴 serde；此處以 `From` 轉換，欄位名稱固定為 snake_case，
-//! 列舉以 `kind` 標記。所有型別皆不含祕密。
+//! 列舉以 `kind` 標記。除 [`InviteCreatedDto`]（邀請碼只回傳一次）外，所有型別皆不含祕密。
 
 use std::collections::BTreeMap;
 
@@ -274,6 +274,10 @@ impl From<RefPush> for RefPushDto {
 pub struct PushReportDto {
     pub outcome: PushResult,
     pub refs: Vec<RefPushDto>,
+    /// 這次 Push 開始前另外發布了本機的信任清單檔（獨立的發布，與 Push 結果無關；r1 審查 R7）。
+    /// 由介面層依 [`crate::Service::take_trust_published`] 填入；為假時不輸出。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trust_published: bool,
 }
 
 impl From<PushReport> for PushReportDto {
@@ -281,6 +285,7 @@ impl From<PushReport> for PushReportDto {
         PushReportDto {
             outcome: r.outcome.into(),
             refs: r.refs.into_iter().map(Into::into).collect(),
+            trust_published: false,
         }
     }
 }
@@ -732,6 +737,9 @@ pub struct BatchResultDto {
     pub all_ok: bool,
     pub counts: BatchCountsDto,
     pub items: Vec<BatchItemDto>,
+    /// 這次操作開始前另外發布了本機的信任清單檔（獨立的發布，與各專案的結果無關）；為假時不輸出
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trust_published: bool,
 }
 
 impl From<crate::BatchResult> for BatchResultDto {
@@ -767,6 +775,7 @@ impl From<crate::BatchResult> for BatchResultDto {
                     },
                 })
                 .collect(),
+            trust_published: r.trust_published,
         }
     }
 }
@@ -928,6 +937,60 @@ impl From<AcceptedRevoked> for AcceptedRevokedDto {
             generation: a.generation,
             digest: a.digest,
             versions: a.versions,
+        }
+    }
+}
+
+/// 邀請建立結果（D21）。**本模組唯一含祕密的型別**：`code` 是邀請碼，只在建立當下回傳給呼叫端顯示一次，
+/// 本機不再保存；刻意不實作 `Debug`／`Clone`。
+#[derive(Serialize)]
+pub struct InviteCreatedDto {
+    pub code: String,
+    pub invite_id: String,
+    pub device_id: String,
+    pub fingerprint: String,
+    /// Unix 秒
+    pub expires_at: u64,
+    pub storage_url: String,
+    pub rotation: BatchResultDto,
+}
+
+impl From<crate::InviteCreated> for InviteCreatedDto {
+    fn from(i: crate::InviteCreated) -> Self {
+        InviteCreatedDto {
+            code: i.code.to_string(),
+            invite_id: i.invite_id,
+            device_id: i.device_id,
+            fingerprint: i.fingerprint,
+            expires_at: i.expires_at,
+            storage_url: i.storage_url,
+            rotation: i.rotation.into(),
+        }
+    }
+}
+
+/// 信任名單變動通知（D21）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrustNoticeDto {
+    pub event_id: i64,
+    /// Unix 秒
+    pub at: i64,
+    /// `device_added`／`recovery_added`／`device_revoked`／`self_revoked`／
+    /// `invite_used`／`invite_expired`／`invite_cancelled`
+    pub kind: String,
+    pub device_id: String,
+    /// 消息來源裝置；本機自己的動作為 `null`
+    pub source_device_id: Option<String>,
+}
+
+impl From<amagi_journal::TrustEvent> for TrustNoticeDto {
+    fn from(e: amagi_journal::TrustEvent) -> Self {
+        TrustNoticeDto {
+            event_id: e.event_id,
+            at: e.at,
+            kind: e.kind.as_str().to_string(),
+            device_id: e.device_id,
+            source_device_id: e.source_device_id,
         }
     }
 }

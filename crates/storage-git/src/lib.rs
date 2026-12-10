@@ -49,6 +49,10 @@ pub enum StorageError {
     TooLarge { path: String, len: u64, limit: u64 },
     #[error("單次發布總量 {total} 超過上限 {limit}")]
     PublishTooLarge { total: u64, limit: u64 },
+    #[error("這次發布不會改變 storage 的任何內容")]
+    NoChange,
+    #[error("同一路徑同時要寫入與刪除：{0}")]
+    ConflictingChange(String),
     #[error("storage 歷史出現 merge commit（我方發布一律為線性歷史）：{0}")]
     NonLinearHistory(String),
     #[error("storage URL 無效：{0}")]
@@ -123,6 +127,13 @@ impl PreparedPublish {
     pub fn total_bytes(&self) -> u64 {
         self.total_bytes
     }
+}
+
+/// storage tree 內的一個檔案：路徑與其 blob 物件 ID（內容相同則 blob 相同，可用來判斷是否已處理過）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageEntry {
+    pub path: StoragePath,
+    pub blob: String,
 }
 
 /// storage 後端需提供的語意（ARCHITECTURE.md §5）。
@@ -308,6 +319,148 @@ impl GitStorage {
         Ok(())
     }
 
+    /// 列出 `head` 下所有檔案（路徑與 blob ID），依路徑排序。只看本機鏡像，`head` 須先經 `fetch_head` 取得。
+    /// 出現 allowlist 以外的項目即回錯（與 [`Self::check_tree`] 相同標準）。
+    pub fn list(&self, head: &str) -> Result<Vec<StorageEntry>, StorageError> {
+        let head = Self::sha(head.to_string())?;
+        let out = self.run(&["ls-tree", "-r", "-z", "--full-tree", &head])?;
+        if !out.success() {
+            return Err(StorageError::Unexpected("無法列出 storage tree".into()));
+        }
+        let mut entries = vec![];
+        for rec in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let rec = String::from_utf8_lossy(rec);
+            let (meta, path) = rec
+                .split_once('\t')
+                .ok_or_else(|| StorageError::Unexpected("ls-tree 格式".into()))?;
+            let parts: Vec<&str> = meta.split(' ').collect();
+            let parsed = StoragePath::parse(path);
+            match (parts.as_slice(), parsed) {
+                (["100644", "blob", blob], Ok(path)) => entries.push(StorageEntry {
+                    path,
+                    blob: Self::sha(blob.to_string())?,
+                }),
+                _ => return Err(StorageError::UnexpectedEntry(rec.to_string())),
+            }
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    /// 同 [`StorageProvider::prepare`]，另可刪除檔案（D21：邀請包用完即刪）。
+    /// - `remove` 中不存在於 `base` 的路徑視為已刪除，不算錯誤；
+    /// - 同一路徑不得同時出現在 `files` 與 `remove`；
+    /// - 結果與 `base` 完全相同（沒有任何實際變更）回 [`StorageError::NoChange`]，不產生空 commit。
+    pub fn prepare_changes(
+        &self,
+        base: Option<&str>,
+        files: &[(StoragePath, Vec<u8>)],
+        remove: &[StoragePath],
+    ) -> Result<PreparedPublish, StorageError> {
+        if files.is_empty() && remove.is_empty() {
+            return Err(StorageError::Unexpected("沒有要發布的檔案".into()));
+        }
+        if let Some(p) = remove.iter().find(|r| files.iter().any(|(f, _)| f == *r)) {
+            return Err(StorageError::ConflictingChange(p.to_string()));
+        }
+        // 預檢：任何檔案超限即停止，不建 commit、不 push（T05）
+        let mut total = 0u64;
+        for (p, bytes) in files {
+            let len = bytes.len() as u64;
+            if len > self.max_file {
+                return Err(StorageError::TooLarge {
+                    path: p.to_string(),
+                    len,
+                    limit: self.max_file,
+                });
+            }
+            total += len;
+        }
+        if total > self.max_publish {
+            return Err(StorageError::PublishTooLarge {
+                total,
+                limit: self.max_publish,
+            });
+        }
+        let base = base.map(|b| Self::sha(b.to_string())).transpose()?;
+        let index = self.mirror.join(unique("amagi-index"));
+        let index_os = index.as_os_str().to_os_string();
+        let env_index = [("GIT_INDEX_FILE", index_os.as_os_str())];
+        let with_index = RunOpts {
+            env: &env_index,
+            stdin: None,
+        };
+        let commit = (|| -> Result<String, StorageError> {
+            match &base {
+                Some(b) => self.run_ok_with(&["read-tree", b], &with_index)?,
+                None => self.run_ok_with(&["read-tree", "--empty"], &with_index)?,
+            };
+            if !remove.is_empty() {
+                // bare 鏡像沒有工作目錄，`--force-remove` 不能用；以 `--index-info` 的 mode 0 移除項目。
+                // 路徑皆經 allowlist 驗證（不含空白、控制字元或引號），可直接逐行寫入。
+                let mut info = String::new();
+                for p in remove {
+                    info.push_str(&format!("0 {ZERO_OID}\t{}\n", p.as_str()));
+                }
+                self.run_ok_with(
+                    &["update-index", "--index-info"],
+                    &RunOpts {
+                        env: &env_index,
+                        stdin: Some(info.as_bytes()),
+                    },
+                )?;
+            }
+            for (p, bytes) in files {
+                let blob = Self::sha(self.run_ok_with(
+                    &["hash-object", "-w", "--no-filters", "--stdin"],
+                    &RunOpts {
+                        env: &[],
+                        stdin: Some(bytes),
+                    },
+                )?)?;
+                let info = format!("100644,{blob},{}", p.as_str());
+                self.run_ok_with(
+                    &["update-index", "--add", "--cacheinfo", &info],
+                    &with_index,
+                )?;
+            }
+            let tree = Self::sha(self.run_ok_with(&["write-tree"], &with_index)?)?;
+            if let Some(b) = &base {
+                let base_tree = Self::sha(self.run_ok(&["rev-parse", &format!("{b}^{{tree}}")])?)?;
+                if base_tree == tree {
+                    return Err(StorageError::NoChange);
+                }
+            }
+            let ident = [
+                ("GIT_AUTHOR_NAME", std::ffi::OsStr::new(COMMIT_NAME)),
+                ("GIT_AUTHOR_EMAIL", std::ffi::OsStr::new(COMMIT_EMAIL)),
+                ("GIT_COMMITTER_NAME", std::ffi::OsStr::new(COMMIT_NAME)),
+                ("GIT_COMMITTER_EMAIL", std::ffi::OsStr::new(COMMIT_EMAIL)),
+            ];
+            let mut args = vec!["commit-tree", "--no-gpg-sign", &tree];
+            if let Some(b) = &base {
+                args.extend(["-p", b]);
+            }
+            args.extend(["-m", COMMIT_MESSAGE]);
+            let commit = Self::sha(self.run_ok_with(
+                &args,
+                &RunOpts {
+                    env: &ident,
+                    stdin: None,
+                },
+            )?)?;
+            // 上傳前 allowlist 檢查（整棵 tree，含沿用自 base 的檔案）
+            self.check_tree(&commit)?;
+            Ok(commit)
+        })();
+        let _ = std::fs::remove_file(&index);
+        Ok(PreparedPublish {
+            base,
+            commit: commit?,
+            total_bytes: total,
+        })
+    }
+
     fn is_ancestor(&self, a: &str, b: &str) -> Result<bool, StorageError> {
         let o = self.run(&["merge-base", "--is-ancestor", a, b])?;
         match o.code {
@@ -427,81 +580,7 @@ impl StorageProvider for GitStorage {
         if files.is_empty() {
             return Err(StorageError::Unexpected("沒有要發布的檔案".into()));
         }
-        // 預檢：任何檔案超限即停止，不建 commit、不 push（T05）
-        let mut total = 0u64;
-        for (p, bytes) in files {
-            let len = bytes.len() as u64;
-            if len > self.max_file {
-                return Err(StorageError::TooLarge {
-                    path: p.to_string(),
-                    len,
-                    limit: self.max_file,
-                });
-            }
-            total += len;
-        }
-        if total > self.max_publish {
-            return Err(StorageError::PublishTooLarge {
-                total,
-                limit: self.max_publish,
-            });
-        }
-        let base = base.map(|b| Self::sha(b.to_string())).transpose()?;
-        let index = self.mirror.join(unique("amagi-index"));
-        let index_os = index.as_os_str().to_os_string();
-        let env_index = [("GIT_INDEX_FILE", index_os.as_os_str())];
-        let with_index = RunOpts {
-            env: &env_index,
-            stdin: None,
-        };
-        let commit = (|| -> Result<String, StorageError> {
-            match &base {
-                Some(b) => self.run_ok_with(&["read-tree", b], &with_index)?,
-                None => self.run_ok_with(&["read-tree", "--empty"], &with_index)?,
-            };
-            for (p, bytes) in files {
-                let blob = Self::sha(self.run_ok_with(
-                    &["hash-object", "-w", "--no-filters", "--stdin"],
-                    &RunOpts {
-                        env: &[],
-                        stdin: Some(bytes),
-                    },
-                )?)?;
-                let info = format!("100644,{blob},{}", p.as_str());
-                self.run_ok_with(
-                    &["update-index", "--add", "--cacheinfo", &info],
-                    &with_index,
-                )?;
-            }
-            let tree = Self::sha(self.run_ok_with(&["write-tree"], &with_index)?)?;
-            let ident = [
-                ("GIT_AUTHOR_NAME", std::ffi::OsStr::new(COMMIT_NAME)),
-                ("GIT_AUTHOR_EMAIL", std::ffi::OsStr::new(COMMIT_EMAIL)),
-                ("GIT_COMMITTER_NAME", std::ffi::OsStr::new(COMMIT_NAME)),
-                ("GIT_COMMITTER_EMAIL", std::ffi::OsStr::new(COMMIT_EMAIL)),
-            ];
-            let mut args = vec!["commit-tree", "--no-gpg-sign", &tree];
-            if let Some(b) = &base {
-                args.extend(["-p", b]);
-            }
-            args.extend(["-m", COMMIT_MESSAGE]);
-            let commit = Self::sha(self.run_ok_with(
-                &args,
-                &RunOpts {
-                    env: &ident,
-                    stdin: None,
-                },
-            )?)?;
-            // 上傳前 allowlist 檢查（整棵 tree，含沿用自 base 的檔案）
-            self.check_tree(&commit)?;
-            Ok(commit)
-        })();
-        let _ = std::fs::remove_file(&index);
-        Ok(PreparedPublish {
-            base,
-            commit: commit?,
-            total_bytes: total,
-        })
+        self.prepare_changes(base, files, &[])
     }
 
     fn publish_prepared(&self, prepared: &PreparedPublish) -> Result<PublishOutcome, StorageError> {

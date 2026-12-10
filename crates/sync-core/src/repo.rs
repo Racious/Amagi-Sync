@@ -269,6 +269,12 @@ impl ProjectRepo {
         Ok(())
     }
 
+    /// 帶預期值刪除 ref：目前值不等於 `old` 即失敗，不刪別人改過的參照。
+    pub fn delete_ref_cas(&self, name: &str, old: &str) -> Res<()> {
+        self.ok(&["update-ref", "-d", name, old])?;
+        Ok(())
+    }
+
     /// 刪除崩潰後可能殘留的一次性 ref。
     pub fn cleanup_incoming(&self) -> Res<usize> {
         let refs = self.ok(&[

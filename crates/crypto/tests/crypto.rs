@@ -57,6 +57,7 @@ fn payload(dev: &DeviceSecret, project: &str) -> ManifestPayload {
         device_id: dev.device_id().to_string(),
         operation_id: uuid(),
         created_at: 1_767_225_600,
+        project_name: None,
     }
 }
 
@@ -683,4 +684,218 @@ fn d20_trust_bundle_tamper_and_format_are_refused() {
     // payload.signer 與簽署金鑰不符
     let p = bundle_payload(&a, &[]);
     assert!(seal_trust_bundle(&p, &b).is_err());
+}
+
+// ───────────── D21：manifest 專案顯示名稱 ─────────────
+
+#[test]
+fn d21_project_name_is_optional_and_validated() {
+    let a = DeviceSecret::generate();
+    let project = uuid();
+    // 沒有名稱：序列化結果不含此欄位（與舊版位元組相同的形狀），可正常開啟
+    let p = payload(&a, &project);
+    let (env, _) = seal(&p, a.device_id(), a.signing_key()).unwrap();
+    assert!(!String::from_utf8_lossy(&env).contains("project_name"));
+    assert_eq!(
+        open(&env, &signers(&[&a])).unwrap().payload().project_name,
+        None
+    );
+    // 有名稱：來回一致
+    let mut named = payload(&a, &project);
+    named.project_name = Some("天城 demo-project".into());
+    let (env, _) = seal(&named, a.device_id(), a.signing_key()).unwrap();
+    assert_eq!(
+        open(&env, &signers(&[&a]))
+            .unwrap()
+            .payload()
+            .project_name
+            .as_deref(),
+        Some("天城 demo-project")
+    );
+    // 不合法的名稱一律拒絕
+    for bad in [
+        String::new(),
+        "a\nb".to_string(),
+        "x\u{0}".to_string(),
+        "字".repeat(201),
+    ] {
+        let mut p = payload(&a, &project);
+        p.project_name = Some(bad.clone());
+        assert!(
+            matches!(
+                seal(&p, a.device_id(), a.signing_key()),
+                Err(CryptoError::BadManifest(_))
+            ),
+            "應拒絕 {bad:?}"
+        );
+    }
+    let mut ok = payload(&a, &project);
+    ok.project_name = Some("字".repeat(200));
+    assert!(seal(&ok, a.device_id(), a.signing_key()).is_ok());
+}
+
+// ───────────── D21：邀請碼與邀請包 ─────────────
+
+const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+fn invite_bundle(inviter: &DeviceSecret, invitee: &DeviceSecret) -> Vec<u8> {
+    seal_trust_bundle(&bundle_payload(inviter, &[invitee]), inviter).unwrap()
+}
+
+#[test]
+fn d21_invite_code_format_and_normalization() {
+    let code = InviteCode::generate();
+    let shown = code.display();
+    // 5 組、每組 5 字，只用 Crockford base32 字元
+    let groups: Vec<&str> = shown.split('-').collect();
+    assert_eq!(groups.len(), 5);
+    assert!(groups
+        .iter()
+        .all(|g| g.len() == 5 && g.chars().all(|c| CROCKFORD.contains(c))));
+    // 同一組碼：大小寫、空白、連字號、易混字元都不影響
+    let id = code.invite_id();
+    assert_eq!(id.len(), 32);
+    assert!(id
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    let variants = [
+        shown.to_string(),
+        shown.to_lowercase(),
+        shown.replace('-', ""),
+        shown.replace('-', " "),
+        format!("  {}  ", shown.as_str()),
+        shown.replace('0', "O").replace('1', "l"),
+        shown.replace('0', "o").replace('1', "I"),
+    ];
+    for v in &variants {
+        assert_eq!(InviteCode::parse(v).unwrap().invite_id(), id, "{v:?}");
+    }
+    // 不同的碼有不同的 id
+    assert_ne!(InviteCode::generate().invite_id(), id);
+}
+
+#[test]
+fn d21_invite_code_rejects_typos_and_bad_shapes() {
+    let code = InviteCode::generate();
+    let shown = code.display().replace('-', "");
+    for bad in [
+        String::new(),
+        shown[..24].to_string(),
+        format!("{shown}0"),
+        format!("U{}", &shown[1..]),
+        format!("{}!", &shown[..24]),
+    ] {
+        assert!(
+            matches!(InviteCode::parse(&bad), Err(CryptoError::BadInviteCode)),
+            "應拒絕 {bad:?}"
+        );
+    }
+    // 任一資料字元改成另一個合法字元：檢查字元多半能抓到；抓不到時 invite id 也必然不同
+    let mut caught = 0;
+    for pos in 0..24 {
+        let orig = shown.as_bytes()[pos] as char;
+        let repl = CROCKFORD.chars().find(|c| *c != orig).unwrap();
+        let mut typo: Vec<char> = shown.chars().collect();
+        typo[pos] = repl;
+        let typo: String = typo.into_iter().collect();
+        match InviteCode::parse(&typo) {
+            Err(CryptoError::BadInviteCode) => caught += 1,
+            Ok(c) => assert_ne!(c.invite_id(), code.invite_id()),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert!(caught >= 18, "檢查字元應抓到大多數單字錯誤（{caught}/24）");
+}
+
+#[test]
+fn d21_invite_roundtrip_delivers_the_device_secret_and_bundle() {
+    let inviter = DeviceSecret::generate();
+    let invitee = DeviceSecret::generate();
+    let bundle = invite_bundle(&inviter, &invitee);
+    let code = InviteCode::generate();
+    let cipher = seal_invite(&code, &invitee, &bundle, 1_000, 2_000).unwrap();
+    // 密文不含任何祕密或可辨識內容
+    let text = String::from_utf8_lossy(&cipher);
+    assert!(text.starts_with("age-encryption.org/v1"));
+    assert!(!text.contains("AMAGI-DEVICE-SECRET") && !text.contains("AGE-SECRET-KEY"));
+    assert!(!text.contains(invitee.device_id()) && !text.contains("payload_json"));
+    // 以使用者重新輸入的碼解開
+    let typed = InviteCode::parse(&code.display().to_lowercase()).unwrap();
+    let opened = open_invite(&typed, &cipher, 1_500).unwrap();
+    assert_eq!(opened.device.public(), invitee.public());
+    assert_eq!(
+        opened.device.to_secret_string().as_str(),
+        invitee.to_secret_string().as_str()
+    );
+    assert_eq!(opened.trust_bundle, bundle);
+    assert_eq!((opened.created_at, opened.expires_at), (1_000, 2_000));
+    // 內含的信任清單可驗簽，且新裝置在其中
+    let v = open_trust_bundle(&opened.trust_bundle).unwrap();
+    assert!(v.payload().devices.contains(&invitee.public()));
+    // 到期當下仍可用，過一秒即拒絕
+    assert!(open_invite(&typed, &cipher, 2_000).is_ok());
+    assert!(matches!(
+        open_invite(&typed, &cipher, 2_001),
+        Err(CryptoError::InviteExpired)
+    ));
+}
+
+#[test]
+fn d21_invite_wrong_code_tamper_and_format_are_refused() {
+    let inviter = DeviceSecret::generate();
+    let invitee = DeviceSecret::generate();
+    let bundle = invite_bundle(&inviter, &invitee);
+    let code = InviteCode::generate();
+    let cipher = seal_invite(&code, &invitee, &bundle, 1_000, 2_000).unwrap();
+    // 另一組碼
+    assert!(matches!(
+        open_invite(&InviteCode::generate(), &cipher, 1_500),
+        Err(CryptoError::BadInvite(_))
+    ));
+    // 密文任一處被改、被截斷、尾端多資料
+    let mut flipped = cipher.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 1;
+    let mut mid = cipher.clone();
+    let m = mid.len() / 2;
+    mid[m] ^= 1;
+    let mut extra = cipher.clone();
+    extra.push(0);
+    for bad in [
+        flipped,
+        mid,
+        cipher[..cipher.len() - 3].to_vec(),
+        extra,
+        b"not age".to_vec(),
+        vec![],
+    ] {
+        assert!(
+            matches!(
+                open_invite(&code, &bad, 1_500),
+                Err(CryptoError::BadInvite(_))
+            ),
+            "應拒絕被改動的邀請包"
+        );
+    }
+    // 以裝置金鑰（非邀請碼）加密的 age 檔不是邀請包
+    let x = encrypt_bytes(b"{}", &[invitee.public().parse_keys().unwrap().0]).unwrap();
+    assert!(matches!(
+        open_invite(&code, &x, 1_500),
+        Err(CryptoError::BadInvite(_))
+    ));
+    // 過大的輸入直接拒絕
+    let huge = vec![0u8; (MAX_INVITE_BYTES + 1) as usize];
+    assert!(matches!(
+        open_invite(&code, &huge, 1_500),
+        Err(CryptoError::BadInvite(_))
+    ));
+    // 到期時間不晚於建立時間、信任清單不是 UTF-8：封裝時即拒絕
+    assert!(matches!(
+        seal_invite(&code, &invitee, &bundle, 2_000, 2_000),
+        Err(CryptoError::BadInvite(_))
+    ));
+    assert!(matches!(
+        seal_invite(&code, &invitee, &[0xff, 0xfe], 1_000, 2_000),
+        Err(CryptoError::BadInvite(_))
+    ));
 }

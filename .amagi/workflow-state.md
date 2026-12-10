@@ -10,6 +10,9 @@
 - 未完成（11/27 時點，後續見下列 12/07）：SourceTree Custom Actions（步驟 10）。
 - 2026-12-07 收工：M2 A 段 `956a6b5`、B 段最小桌面視窗 `55542ca` 皆已推 `origin/main`；公司電腦已正式初始化（跨機實測第 1 步）。另建合成假專案 `D:\projects\agent\Amagi Sync\demo\amagi-demo-project` 供老爺試按（未登記、未上傳）。
   - 未完成：老爺開的視窗右上角只有「重新整理」、缺「＋ 加入專案」（天城另開實例未能重現，待老爺回報畫面文字）；跨機實測第 2–4 步；視窗關閉策略與 D20 待老爺確認；引擎偶發測試失敗根因；待決 #7／#8。
+- 2026-12-08：查明視窗缺按鈕為 MSIX 虛擬化 AppData（資料目錄已移到真實位置，程式未改）；視窗首次真實 Push；跨機實測第 1–5 步走通（另一台 `restore` 與公司本機 `9145757` 一致），第 6 步反方向未做。老爺回饋配對流程太繁瑣，評估改用邀請碼。
+- 2026-12-09 收工：D21 邀請碼加入新裝置＋信任名單自動同步＋專案探索施工完成（步驟 1–10）；Codex r1、r2 照建議全修，r3 報告四項（G1–G4）已評估、待老爺裁決。workspace 273／0、桌面後端 11、前端 17、e2e 102。全部變更未提交，`main`＝`origin/main`＝`1c39c9d`。Vault 交接活頁已同步更新。
+  - 未完成：r3 裁決與修正、是否送 r4、after-task-review、Commit／Push 預覽；實機跨機驗收（含反方向）；真實 GitHub 上驗證邀請流程；待決 #7／#8、D20、視窗關閉策略；偶發測試失敗根因。
 
 ## 工作線：M0 技術可行性驗證 POC（2026-11-25 起，進行中：R1 已修並經 r2 複審關閉；SourceTree Custom Actions POC 未做；程式已於 3258846 提交）
 
@@ -734,3 +737,504 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
 - **下一步**
   - 解決上項後，在視窗加入假專案並試按 Push。
   - 跨機實測第 2 步（另一台：clone、建置 CLI、init、加入公司裝置、匯出自身裝置檔）→ 第 3 步（公司：加入對方裝置、Push）→ 第 4 步（另一台：restore）。另一台若沒有 Rust／VS C++ 建置工具，改由公司電腦建好執行檔複製過去。
+
+### 步驟結果（續十）：查明視窗缺「＋ 加入專案」（2026-12-08）
+
+- 老爺截圖：視窗顯示「這台電腦尚未初始化」，資料目錄 `C:\Users\User\AppData\Local\AmagiSync`。
+- 根因（已實證）：Claude 桌面版為 MSIX 封裝，天城的 Bash／PowerShell 工具在封裝環境內執行，寫入 `%LOCALAPPDATA%` 會被重新導向到 `C:\Users\User\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\AmagiSync`。12/07 的 `init`、`storage add` 全部落在該虛擬位置；老爺從一般終端機或檔案總管開的視窗看的是真實位置，該處沒有資料。
+  - 證據：老爺終端機（封裝環境外）`Test-Path` 真實路徑 `config.json` → False、虛擬路徑 → True。
+  - 12/07「另開實例未能重現」也因天城的實例同在封裝環境內，看到的是虛擬資料。
+- 判定：非產品缺陷，是執行環境造成；程式未改。
+- 待老爺核可：把虛擬位置的資料目錄複製到真實位置，以封裝環境外的 CLI 核對指紋 `1DED-C304-FB3C-3BF3-691C-0A19-1A19-A619` 與視窗顯示，確認後再處置虛擬副本。
+- 2026-12-08 **複製到真實位置**（老爺「照方案複製」）
+  - 老爺終端機（封裝環境外）`robocopy <虛擬位置> C:\Users\User\AppData\Local\AmagiSync /E /COPY:DAT /DCOPY:DAT`：目錄 15／檔案 23／154.6 k 全數複製，失敗 0。
+  - 封裝環境外 `amagi-sync device show`：裝置 ID `56b0dc22-c47d-44ea-8a7f-9e702002b28d`、指紋 `1DED-C304-FB3C-3BF3-691C-0A19-1A19-A619`，與 12/07 相符（DPAPI 金鑰可解）。
+  - 待：老爺重開視窗確認；之後將虛擬位置副本改名備份（不刪除）。
+- 2026-12-08 **老爺重開視窗確認**：「＋ 加入專案」已出現（老爺回報「出現了」）。
+- 2026-12-08 **虛擬副本改名備份**：老爺終端機 `Rename-Item` → `...\LocalCache\Local\AmagiSync.virtual-bak-20261208`；原名 `Test-Path` False、備份內 `config.json` True。未刪除。
+- 結論：視窗缺按鈕一項結案（環境因素，程式未改）。往後操作正式資料目錄一律用老爺終端機（封裝環境外）執行。
+- 下一步：在視窗加入假專案 `D:\projects\agent\Amagi Sync\demo\amagi-demo-project` 並試按 Push。
+- 2026-12-08 **視窗加入假專案**：老爺截圖顯示 `amagi-demo-project`（main）已加入，狀態標籤「檢查中…」；底部保管庫 `amagi-sync-store`、指紋 `1DED-…-A619` 正確。
+  - 天城查證：視窗程序（PID 37632）下已無 git 子程序（當時存在的 git 程序為 SourceTree 對公司 Gitea 的 fetch，與本工具無關）。
+  - 封裝環境外 CLI `status --repo <假專案>`：已發布「尚未發布」、本機 `9145757…`、未提交變更「無」，數秒內完成、未被鎖擋住。
+  - 待老爺：確認視窗狀態是否已更新；若仍停在「檢查中…」，則為視窗缺陷待查。
+- 2026-12-08 **視窗首次真實 Push 成功**（公司電腦，老爺操作）
+  - 視窗：狀態「已同步」，訊息「已發布第 1 代（完整版本），並已確認保管庫可讀」。
+  - 封裝環境外 CLI `status`：已發布 `914575702a3c…`（第 1 代）＝本機，關係 Equal，無未提交變更。
+  - 保管庫核對：遠端 `refs/heads/main` ＝ `f7d029f`（2026-12-08 13:41:16，`amagi-sync: publish`），與本機鏡像一致；本次新增 `projects/ffd0d2b0-…/{manifest.age, objects/ce19b59a….age}`；保管庫 6 個檔案皆以 `age-encryption.org/v1` 開頭，本專案密文內搜尋 `hello`／`amagi-demo`／`README` 皆 0 筆。
+  - 保管庫另有 12/01 合成測試專案 `3a32593f-…`（已知，正式使用前應清除）。
+  - 下一步：跨機實測第 2 步（另一台電腦依 `pairing/家中電腦步驟.md`）。
+- 2026-12-08 **家中步驟文件更正**：`origin/main` 已是 `1c39c9d`（相對 `55542ca` 只改 `.amagi/workflow-state.md`），另一台 clone 會得到 `1c39c9d`；`pairing/家中電腦步驟.md` 版本核對值改為 `1c39c9d` 並註明程式與 `55542ca` 相同。（本機排除檔，不在 git 內）
+
+### 跨機實測第 3–4 步：引導式實機驗證（2026-12-08 起，進行中）
+
+- 老爺自另一台帶回 `C:\Users\User\Downloads\home-device.json`：device_id `60144f24-4b97-4443-8786-fa4c9f313684`，只含 age recipient 與 verify key（公鑰），ASCII 格式。另一台指紋待老爺另行提供（不得由檔案推算）。
+- 基準（老爺終端機 c7）：可信裝置僅本機 `56b0dc22-…`（`1DED-…-A619`）；保管庫遠端 `main`＝`f7d029f`；假專案已發布第 1 代＝本機 `9145757`。
+- 預期：`device add` 後假專案狀態為待輪替；Push 以相同 tip 發布第 2 代完整 checkpoint（`recipients_changed`），之後另一台可 restore。
+- 2026-12-08 **步驟 1–2 通過**：老爺貼另一台 `device show`（使用者 `AwenRacious`，執行檔 `C:\Racious\projects\agents\Amagi-Sync\target\release\amagi-sync.exe`）：裝置 ID `60144f24-…` 與檔案一致，指紋 `7E04-5A47-CD4C-2B9C-45F9-D475-A9C2-1B90`。
+  - 老爺終端機 c8 `device add … --fingerprint 7E04-…-1B90`：「已加入可信裝置 60144f24-…。下次 Push 會發布新的完整 checkpoint」＋輪替提示；`device list` 兩台（本機 `1DED-…`、另一台 `7E04-…`）。
+- 2026-12-08 **步驟 3–4 通過**：老爺在視窗按 Push（回報「Push 好了」；依老爺意見省略重新整理與截圖）。
+  - 老爺終端機 c9 `status`：已發布 `9145757…`（第 2 代）＝本機，Equal——未新增 commit 即發布第 2 代 checkpoint，符合 `recipients_changed` 設計。
+  - 保管庫遠端 `main`＝`b1c2e9a`（17:37:02），與本機鏡像一致；變更 `M manifest.age`、`A objects/1a8b413f….age`，兩檔 age 標頭皆 2 個 X25519 收件者。
+  - 老爺意見：配對來回太多、回家首次使用需等隔天。天城說明配對為每台一次性；建議家中電腦預先配對；另提「個人密語」模式供日後評估（未施工、未裁決）。
+- 下一步：另一台 `restore --project-id ffd0d2b0-90d2-43e2-9525-42859e7c16ea`。
+- 2026-12-08 **步驟 5 通過**：另一台 `restore --project-id ffd0d2b0-… --repo C:\Racious\projects\agents\amagi-demo-project` → 「已建立分支於 914575702a3c…」，與公司本機 `9145757` 一致。公司→另一台方向打通。
+- 2026-12-08 **步驟 6（另一台→公司反方向）未做**：老爺表示指令逐步操作與除錯太耗時，卡住就得等隔天，裁示停止以指令驅動的測試。
+  - 老爺回饋（產品層面，重要）：
+    - 設定流程（init、配對、取回）全靠指令，步驟多、易卡住。
+    - 家中首次使用需公司配合一次（每台裝置獨立金鑰的本質限制）。
+    - restore 訊息「已建立分支於…」易誤會；視窗不能以 `--project-id` 登記既有 clone。
+  - 待老爺裁決下一步方向（見本段後續）。
+
+## 工作線：邀請碼加入新裝置＋信任名單自動同步（2026-12-09 起，進行中：步驟 1–10 完成，r1–r5 已修；老爺裁決不送 r6、直接提交；待 Commit 預覽確認；跨機驗收未做）
+
+### 背景與目標
+- 老爺 12/08 回饋：配對需新舊兩台來回（交換裝置檔、核對指紋、舊裝置再 Push），全靠指令、卡住就要等隔天。
+- 12/09 老爺裁示「做邀請碼」；問「每一台都能給邀請碼嗎」時查出三台以上的缺口，裁示「一起做，重新規劃」。
+- 目標
+  - 任一已加入的裝置在視窗按「邀請新電腦」得到一組邀請碼；新電腦在視窗輸入保管庫網址＋邀請碼即加入，當天可取回專案；不需回傳任何東西、不打指令。
+  - 裝置增減（邀請、撤銷）自動傳到其他已加入的裝置，不需手動匯出／匯入信任清單。
+  - 新電腦能在視窗看到保管庫裡自己解得開的專案（含名稱），逐一「取回」或「接上既有資料夾」。
+
+### 現況分析
+- 可重用
+  - `DeviceSecret::generate／to_secret_string／from_secret_string`（crypto/keys.rs）。
+  - `Service::rotate`（對待輪替專案發布完整 checkpoint）、`trust_export`（簽署信任清單＋錨點；須在輪替之後匯出）、`trust_import`、`restore`（依錨點 allowlist 登記）、`project_add_refs(..., project_id)`（既有 clone 接上同一專案）。
+  - `KeyStore::plan_trust_import`：簽署者已在本機可信裝置時免指紋；合併規則為「新增合併＋撤銷聯集」，較舊的清單不會移除成員（M2 r1 R4）。
+  - age 已帶 scrypt（Cargo.lock 有 `scrypt 0.11.0`），邀請碼加密不需新增相依套件。
+- 缺口（皆已讀碼確認）
+  - `KeyStore::init_device` 只能自行產生金鑰，缺「以給定祕密初始化」。
+  - 保管庫路徑 allowlist（storage-git/path.rs）只允許 `projects/<uuid>/{manifest.age, objects/<32hex>.age}`；`prepare` 只能新增或覆寫、不能刪除；沒有列出路徑的介面。
+  - `check_tree` 在 `fetch_head`（lib.rs:364）與 `prepare`（:496）都檢查整棵 tree：保管庫一旦出現新路徑，舊版程式連取得都會被擋。
+  - 可信清單各機各存：`rotation_of`／`recipients_changed`（sync-core/lib.rs:1105、1473）以「最新物件收件者 ≠ 本機可信清單」判定，第三台不知情時 Push 會發布不含新裝置的 checkpoint，也不接受新裝置簽章。
+  - `ManifestPayload` 沒有專案名稱；新電腦只能拿到 UUID。
+  - 視窗只有清單、狀態、Push、Pull、加入既有專案。
+
+### 設計
+
+#### 一、信任名單自動同步
+- **保管庫檔案**：每台裝置只寫自己的一份 `trust/<device_id>.age`
+  - 內容＝該裝置簽署的信任清單（沿用 D20 TrustBundle；不帶專案錨點），再以 age 加密給其可信裝置與復原金鑰（保管庫只放密文）。
+  - 各寫各的檔，不互相覆寫，沒有搶寫衝突。
+- **匯入**（每次連網操作開始時，於服務層、建立引擎之前）
+  - 取得保管庫 head，列出 `trust/*.age`；blob 與上次相同者略過（journal 記錄）。
+  - 逐檔：解得開、檔名的 device_id 與簽署者相同、簽署者在本機可信裝置中 → 依既有合併規則匯入。反覆處理到沒有新變化為止（A 的清單帶入 B 後，B 的檔才被接受）。
+  - 解不開、簽署者不可信或已撤銷、格式錯誤：略過並記錄，不讓當次操作失敗。
+  - 有新增或撤銷時回報給呼叫端，視窗顯示通知。
+- **發布**：匯入後，本機可信清單與自己那份檔案的內容不同（或尚無檔案）時，發布自己的檔。離線時延後到下次連網操作。
+- **效果**：公司邀請筆電後，家裡下次同步自動認得筆電；家裡獨有的專案在下次 Push 自動輪替給筆電（既有 `recipients_changed` 行為）。
+
+#### 二、邀請（既有裝置）`Service::invite`
+1. 同步信任名單（上節）。
+2. 產生新裝置金鑰，寫入本機 `pending-invite`（DPAPI 保護），加入本機可信清單。中途失敗時再按一次「邀請」會沿用同一把金鑰續做，不會留下多個孤兒裝置。
+3. 輪替本機全部專案；逐專案回報結果（未提交變更、落後等被擋者如實列出，不中止）。
+4. 匯出信任清單（含輪替後錨點）；與新裝置祕密、建立與到期時間組成邀請包，以邀請碼經 age scrypt 加密。
+5. 單一 storage commit 發布 `invites/<invite-id>.age` 與自己的 `trust/<device_id>.age`。
+6. 發布確認後刪除本機 `pending-invite` 的祕密（只留 invite-id、裝置 ID、到期時間供取消），回傳邀請碼（只顯示這一次）。
+- **邀請碼**：Crockford base32；前段為 invite-id（定位檔案），後段 125 位元隨機祕密；分組顯示，輸入時忽略大小寫、空白、連字號並校正易混字元。
+- **到期**：7 天，加入時檢查。
+- **取消邀請**：撤銷該預先加入的裝置、刪除保管庫的邀請檔、更新自己的信任檔。
+
+#### 三、加入（新電腦，尚未初始化）`Service::join(storage_url, code)`
+1. 建資料目錄、偵測 Git、設定保管庫、取得 head，讀 `invites/<id>.age`，以邀請碼解密；檢查格式與到期。
+2. 以包內祕密初始化金鑰（DPAPI）；匯入包內信任清單（簽署者指紋取自包內——邀請碼解得開即視為已驗證）與錨點。
+3. 發布一筆 commit：刪除該邀請檔、寫入自己的 `trust/<device_id>.age`。
+4. 回傳可取回的專案清單。
+- 失敗可重試：邀請檔在第 3 步才刪除；第 2 步已完成時重試直接從第 3 步續做。
+
+#### 四、專案探索與取回
+- manifest 新增選填欄位 `project_name`（發布端 repo 資料夾名；舊 manifest 無此欄仍可讀）。
+- `Service::available_projects()`：列出保管庫 `projects/*/manifest.age`，本機解得開且簽署者可信者 → {專案 ID、名稱、分支、代數、是否已登記}。
+- 視窗逐專案：「取回到…」（`restore`）或「接上既有資料夾」（`project_add_refs` 帶同一 ID）。
+- 邀請時已存在的專案有錨點；之後才出現的專案為首次信任（仍須由可信裝置簽署）。
+
+#### 五、命令列與視窗
+- CLI：`device invite`、`device invite-cancel`、`device join --url --code`、`project available`（測試與除錯用；視窗走同一服務層）。
+- 視窗
+  - 已初始化：標題列「邀請新電腦」→ 對話框顯示邀請碼（可複製）、到期時間、各專案輪替結果；未使用的邀請可「取消」。
+  - 未初始化：「尚未初始化」畫面改為兩個入口——「這是第一台電腦（建立新的）」與「以邀請碼加入」（保管庫網址、邀請碼）。
+  - 「可取回的專案」區塊：名稱、分支、取回／接上。
+  - 信任名單有變動時顯示通知（新增或撤銷了哪台、由誰簽署）。
+  - restore 訊息改為「已取回專案：main 位於 …（第 N 代）」。
+
+### 取捨與風險（請老爺知悉）
+- **自動信任**：任一已信任裝置加入的新裝置，其他裝置會自動接受，不再逐台人工核對指紋。任一台被入侵即可替攻擊者加裝置；緩解為視窗通知與可撤銷。前提是所有裝置都是老爺本人的。
+- **撤銷不可逆且會傳播**：被入侵的裝置也能撤銷其他裝置（造成無法同步，需重新邀請）；不影響已取得資料的機密性。
+- **新電腦金鑰在邀請端產生**：經邀請碼加密後傳遞，不是在新電腦上產生。
+- **邀請包留在保管庫 Git 歷史**：邀請碼 125 位元不可暴力破解；邀請碼與 GitHub 存取權同時外洩才可取得該裝置金鑰。加入後請刪除抄下的邀請碼。
+- **相容性**：保管庫出現 `trust/`、`invites/` 後，舊版程式（`1c39c9d` 以前）取得與發布都會被擋；所有裝置須更新到新版。
+- **效能**：每次連網操作多一次信任同步；實測若明顯變慢，改為同一次操作重用已取得的 head。
+- **保管庫內 12/01 合成測試專案**：應是以當時的測試金鑰加密（未驗證），現行裝置若解不開，探索時會略過；正式使用前仍應清除。
+
+### 驗證計畫
+- 單元
+  - 邀請包：錯碼、竄改、過期、格式錯誤、版本不符皆拒；邀請碼正規化。
+  - 路徑 allowlist：新增兩種路徑可過，既有拒絕清單全數仍拒；`prepare` 刪除、列出路徑。
+  - 金鑰：以祕密初始化、已初始化時拒絕覆蓋；pending-invite 續做。
+  - manifest：有無 `project_name` 皆可開；舊格式位元組的 digest 不變。
+- 整合（本機 bare 保管庫、多個資料目錄模擬多台）
+  - A 邀請 → B 加入 → B 取回與 A 一致 → B Push → A Pull（雙向）。
+  - 三台：A 邀請 C 之後，B 不做任何手動動作即認得 C；B 之後 Push 的收件者含 C；C 能讀 B 的專案；C 發布的版本 B 接受。
+  - 撤銷傳播：A 撤銷 C 後，B 下次同步不再加密給 C、不接受 C 的新版本。
+  - 惡意與異常：非可信簽署者的信任檔、檔名與簽署者不符、舊清單重放、已撤銷裝置的信任檔、解不開的檔——皆略過且不影響操作。
+  - 邀請碼重複使用被拒（檔已刪）；取消後的邀請碼無法加入；邀請中途失敗後續做不產生第二個裝置。
+- 突變檢查：不驗到期、不刪邀請檔、信任檔不驗簽、不比對檔名與簽署者、接受不可信簽署者、輪替前匯出錨點、匯入後不發布自己的檔——每項須被測試抓到。
+- 視窗：前端測試；`desktop/e2e/drive.mjs` 擴充「邀請」「以邀請碼加入」「取回／接上」「通知」四段。
+- 全套：主 workspace fmt／clippy／test；desktop `npm test`、`npm run build`、src-tauri `cargo test`。
+- 實機：公司電腦邀請 → 另一台以全新資料目錄加入並取回假專案 → 雙向 Push／Pull（補 12/08 未做的反方向）；操作正式資料目錄一律在封裝環境外執行。
+- 交叉審查：Codex（設計與實作各一輪，或依規模合併）。
+
+### 步驟（核可後逐步執行，每步留證據）
+1. crypto：邀請包封裝／解封、邀請碼；manifest 選填 `project_name`。
+2. keystore：以祕密初始化、pending-invite 保存。
+3. storage-git：允許 `invites/`、`trust/` 路徑；`prepare` 支援刪除；列出路徑。
+4. journal：schema v5（信任檔已處理紀錄、待發布旗標）。
+5. app-service：信任名單同步（匯入＋發布），掛到所有連網操作之前。
+6. app-service：`invite`、`invite_cancel`、`join`。
+7. app-service＋sync-core：Push 寫入 `project_name`；`available_projects`。
+8. CLI：四個子命令＋輸出。
+9. 視窗後端指令與 DTO。
+10. 視窗前端：邀請對話框、加入表單、可取回專案、通知；restore 訊息措辭。
+11. 全套驗證、突變檢查；更新 ARCHITECTURE.md、TASKS.md、決策紀錄（D21）。
+12. Codex 交叉審查 → 逐項評估 → 修正。
+13. Commit 預覽 → 提交、推送（待老爺確認）。
+14. 實機跨機驗收（另一台）。
+- 預估：3 個工作天左右（原邀請碼單項 1.5–2 天，加上信任同步與專案探索）。
+
+### 步驟結果
+
+- 2026-12-09 老爺核可企劃 v2（「那動工吧」）；四項裁決依天城建議（邀請包放保管庫、7 天到期、視窗提供取消邀請、全部裝置更新新版），信任名單自動同步納入本次範圍。以 Fable 5.2 施工。
+- 2026-12-09 **步驟 1 完成：crypto 邀請碼、邀請包、manifest 專案名稱**
+  - 做了什麼
+    - 新增 `crates/crypto/src/invite.rs`：`InviteCode`（120 位元隨機祕密，Crockford base32 24 字＋1 檢查字元，5 組 5 字；輸入忽略大小寫、空白、連字號並校正 O／I／L）、`invite_id()`（由邀請碼經 SHA-256 導出的 32 hex，作為保管庫檔名）、`seal_invite`／`open_invite`（age scrypt，工作因子固定 2^15、解密上限 2^18；到期由呼叫端給現在時間檢查；內含信任清單不在此驗簽）。
+    - `ManifestPayload` 新增選填 `project_name`（無值時不序列化；非空、≤200 字元、不含控制字元）；`is_display_name` 對外匯出。
+    - `CryptoError` 新增 `BadInviteCode`、`BadInvite`、`InviteExpired`。
+    - 與企劃的差異：邀請碼由 125 位元改為 120 位元＋檢查字元（總長仍 25 字）；invite id 不另放進邀請碼，改由邀請碼導出，使用者只需輸入一組 25 字。
+  - 改了哪些檔：新增 `crates/crypto/src/invite.rs`；修改 `crates/crypto/src/{lib.rs,manifest.rs}`、`crates/crypto/tests/crypto.rs`、`crates/sync-core/src/lib.rs`（建構 payload 處先填 `project_name: None`，步驟 7 才帶入名稱）。
+  - 驗證：`cargo test -p amagi-crypto` 21 通過／0 失敗（原 16＋新增 5：名稱選填與驗證、邀請碼格式與正規化、輸入錯誤與形狀、來回與到期、錯碼／竄改／格式）；`cargo clippy -p amagi-crypto -p amagi-sync-core --all-targets -- -D warnings` exit 0。
+  - 過程中的失敗：`Zeroizing<[u8;15]>::as_ref()` 型別推斷有歧義致編譯失敗，改為切片；一次以 shell heredoc 附加測試時引號解析失敗，改以檔案附加。另發現先前以 Python 改檔會把工作區 CRLF 寫成 LF（autocrlf=true，提交內容不受影響），之後改用保留換行風格的工具。
+  - 備註：age 的 scrypt 收件者／身分建立時會自行量測工作因子（各約 1 秒），邀請與加入各多約 1–2 秒；測試全套因此多約 15 秒。
+- 2026-12-09 **步驟 2 完成：keystore 以祕密初始化、邀請紀錄**
+  - 做了什麼
+    - `KeyStore::init_device_from_secret`：新裝置以邀請包內的金鑰初始化；已有金鑰或可信清單一律拒絕、不覆蓋。`init_device` 改為呼叫它。
+    - 新增 `crates/keystore/src/invites.rs`（`invites.dpapi`，DPAPI 加密）：`invite_begin`（沿用尚未發布的紀錄，否則產生新裝置金鑰與邀請碼；確保新裝置在可信清單）、`invite_confirm`（清除祕密與邀請碼）、`invite_remove`、`invites`。
+    - 同一時間最多一筆未發布紀錄；未發布紀錄的裝置若已被本機撤銷，`invite_begin` 會丟棄該筆改建新的。
+    - 新增錯誤 `KeyStoreError::UnknownInvite`。
+  - 改了哪些檔：新增 `crates/keystore/src/invites.rs`；修改 `crates/keystore/src/lib.rs`、`crates/keystore/tests/keystore.rs`。
+  - 驗證：`cargo test -p amagi-keystore` 11 通過／0 失敗（原 7＋新增 4）；`cargo clippy -p amagi-keystore --all-targets -- -D warnings` exit 0。
+  - 設計補充（企劃未寫明，服務層步驟 5–6 實作）：邀請被使用後由邀請端在同步時發現邀請檔已不在保管庫而移除紀錄；邀請過期且邀請檔仍在 → 邀請端自動作廢（撤銷該裝置＋刪邀請檔）。此項屬自動撤銷，收尾時呈老爺確認。
+- 2026-12-09 **步驟 3 完成：storage-git 新路徑、列出、刪除**
+  - 做了什麼
+    - allowlist 新增 `trust/<裝置 uuid>.age`、`invites/<32 hex>.age`；`StoragePath::{trust, invite, manifest_project_id, trust_device_id, invite_id}`。
+    - `GitStorage::list(head)`：列出所有檔案與 blob ID（依路徑排序；blob 可判斷內容是否已處理過）。
+    - `GitStorage::prepare_changes(base, files, remove)`：同一 commit 內寫入並刪除；刪除不存在的路徑不算錯；結果與 base 相同回 `StorageError::NoChange`（不產生空 commit）；同一路徑同時寫入與刪除回 `ConflictingChange`。既有 `prepare` 改為呼叫它（行為多一項：內容完全相同時回 `NoChange`）。
+  - 改了哪些檔：`crates/storage-git/src/{lib.rs,path.rs}`、`crates/storage-git/tests/storage.rs`。
+  - 驗證：`cargo test -p amagi-storage-git` 單元 3＋整合 19 全數通過（原 2＋16，新增 1＋3）；`cargo clippy -p amagi-storage-git --all-targets -- -D warnings` exit 0。
+  - 過程中的失敗：刪除原用 `update-index --force-remove`，在 bare 鏡像回「this operation must be run in a work tree」；改用 `update-index --index-info` 的 mode 0 移除項目後通過。clippy 指出測試一處 `&[x.clone()]` 改為 `slice::from_ref`。
+  - 已知影響：保管庫檔名會出現裝置 ID（隨機 UUID，不含機器名）；舊版程式遇到新路徑會拒絕整個保管庫，所有裝置須更新（企劃已列）。
+- 2026-12-09 **步驟 4 完成：journal schema v5**
+  - 做了什麼：新增三張表（皆為新表，不動既有資料）——`trust_files`（各裝置信任清單檔上次處理的 blob 與結果）、`trust_events`（信任變動通知：裝置加入／復原金鑰加入／撤銷／本機被列為撤銷／邀請已使用／逾期／取消）、`meta`（雜項設定值，供同步節流與加入流程續做使用）。API：`trust_file`、`record_trust_file`、`add_trust_event`、`trust_events`、`acknowledge_trust_events`、`meta`／`set_meta`／`delete_meta`。
+  - 改了哪些檔：`crates/journal/src/lib.rs`、`crates/journal/tests/journal.rs`（版本號斷言 4→5，新增 4 項測試）。
+  - 驗證：`cargo test -p amagi-journal` 22 通過／0 失敗（原 18＋新增 4，含 v4→v5 升級保留資料）；`cargo clippy -p amagi-journal --all-targets -- -D warnings` exit 0。
+- 2026-12-09 **步驟 5 完成：服務層信任名單自動同步**
+  - 做了什麼
+    - 新增 `crates/app-service/src/trust_sync.rs`：`Service::trust_sync`（手動、強制、可發布）、`trust_sync_locked(force, may_publish)`、`trust_sync_quiet`（操作前自動同步，失敗不影響操作，原因留在 journal `meta`）、`trust_notices`／`trust_notices_ack`、`trust_sync_last_error`。
+    - 流程：取得 head → 列出 `trust/*.age` → 以 blob 判斷是否處理過 → 解密、驗簽、檢查檔名＝簽署者、簽署者在本機可信裝置 → 依既有合併規則匯入，反覆到不動點 → 整理邀請（已使用移除紀錄、逾期作廢）→ 本機清單與自己已發布檔不同則發布。
+    - 接線：Push／批次 Push／輪替／撤銷裝置＝強制同步且可發布；Pull／還原／批次 Pull·Fetch＝強制同步、只匯入；status／Fetch／批次計畫／輪替預告＝30 秒節流、只匯入。
+    - 只有本機一台、且沒有待整理邀請時完全不連網、不發布。
+  - 與企劃的差異（實作時裁定，收尾呈老爺）
+    - **讀取類操作不發布本機信任檔**：原企劃寫「每次連網操作」都可能發布；實測會讓 status／Fetch／Pull 也檢查保管庫可見性並寫入保管庫，違反既有 S09 測試「讀取類動作不檢查、不發布」。改為只在發布類操作、撤銷裝置與手動同步時發布。
+    - **唯讀查詢節流 30 秒**：避免視窗載入 N 個專案時多 N 次連線。
+    - **`device_revoke` 之後立即嘗試發布**（離線或非 Private 時延後）：讓撤銷盡快傳播。
+    - **「簽署者尚未受信任」不記錄為已處理**：之後可能因別的檔案而變可信，每次重新判斷；其餘略過原因以 blob 記錄，不重複回報。
+  - 改了哪些檔：新增 `crates/app-service/src/trust_sync.rs`、`crates/app-service/tests/trust_sync.rs`；修改 `crates/app-service/src/lib.rs`、`crates/app-service/tests/visibility.rs`（新增 1 項）、`crates/app-service/tests/service.rs`（1 項既有測試調整，見下）。
+  - 驗證
+    - 新增 `tests/trust_sync.rs` 6 項全數通過：三台只配對兩組仍收斂且第三台能驗證未配對裝置簽署的版本；撤銷傳播、已撤銷簽署者的檔案不採用；亂碼／不認識的簽署者／檔名與簽署者不符／密文被改皆略過且一般操作照常（含對照組：同內容放在正確檔名即被採用）；讀取類只匯入不發布、節流與強制同步；單機不同步不發布；離線略過後恢復。
+    - `tests/visibility.rs` 10 項通過（新增「未確認為 Private 時不發布信任檔」，含 Private 對照）。
+    - `tests/lifecycle.rs` 9 項、`tests/service.rs` 7 項通過；單元 12 項通過。`cargo clippy -p amagi-app-service --all-targets -- -D warnings` exit 0；`cargo fmt --all -- --check` 通過。
+  - 過程中的失敗
+    - 第一版讓讀取類操作也發布，`s09_fetch_pull_status_and_plan_are_not_checked` 失敗（探測被呼叫 5 次，預期 0）→ 依上述差異改設計後通過，該測試未修改。
+    - `t07_batch_result_follows_reality_when_state_changes_after_plan` 失敗（commit 數 4≠3）：B 的批次 Push 先發布了 B 的信任清單檔（預期的新行為），專案 Push 仍被拒。**調整既有測試**：在量測 commit 數前先讓 B `trust_sync()`，斷言維持「被拒的 Push 不發布任何東西」。此為既有測試的修改，交叉審查時列為重點。
+  - 已知限制（寫入 D21）：信任為遞移——可信裝置加入的裝置會被其他裝置自動信任；若某裝置遭入侵後、被撤銷前加入了攻擊者裝置，撤銷該裝置不會一併撤銷它加入的裝置。通知紀錄保留「消息來源裝置」可供稽核。
+- 2026-12-09 **步驟 6 完成：服務層邀請、取消、加入**
+  - 做了什麼
+    - 新增 `crates/app-service/src/invite.rs`：`Service::invite`（檢查 Private → 同步 → 產生／沿用新裝置金鑰 → 輪替全部專案 → 匯出含錨點的信任清單 → 以邀請碼加密 → 與本機信任清單檔同一 commit 發布，遠端前進時重試 3 次 → 清除本機暫存的祕密與邀請碼）、`invite_cancel`（本機撤銷＋同步清理邀請包；離線時回報待完成原因）、`join`（先驗證再寫入；寫入前失敗不留半初始化目錄；寫入後可用同一邀請碼接續）、`invites`。
+    - `trust_sync` 的邀請整理改為三種：已使用（移除紀錄＋通知）、逾期（撤銷＋刪邀請包＋通知）、已取消（刪邀請包＋通知）。`TrustSyncReport` 新增 `invites_cancelled`。
+    - `lib.rs`：抽出 `rotate_locked`、`trust_export_locked` 供邀請流程在同一把鎖內使用（對外行為不變）。
+  - 改了哪些檔：新增 `crates/app-service/src/invite.rs`、`crates/app-service/tests/invite.rs`；修改 `crates/app-service/src/{lib.rs,trust_sync.rs}`。
+  - 驗證：新增 `tests/invite.rs` 7 項全數通過——
+    - 邀請→加入→取回→**雙向**各來回一次（含邀請包為 age 密文且不含邀請碼／裝置 ID／金鑰字樣、用完即刪、經錨點信任、邀請端收到「已使用」通知）；
+    - 三台：A 邀請 C，B 完全不參與，B 之後發布的專案 C 可取回、C 發布的版本 B 可驗證；
+    - 加入失敗（邀請碼格式錯、位址含帳密、不存在的邀請碼、位址不對）皆不留下設定檔、金鑰或鏡像，之後以正確邀請碼可成功；
+    - 邀請碼單次使用、已初始化的目錄不可套用（既有金鑰不被覆蓋、邀請不被消耗）；
+    - 發布失敗後再邀請沿用同一把金鑰與同一邀請檔；
+    - 取消（線上／離線後補做）；逾期（新電腦被拒、邀請端同步時自動作廢，含從未發布成功者）。
+    - `cargo clippy -p amagi-app-service --all-targets -- -D warnings` exit 0。
+  - 過程中的失敗：測試夾具多帶一個用不到的函式致編譯失敗，移除後通過。
+  - 設計補充：邀請時個別專案輪替被拒或失敗不中止邀請（結果列出，新裝置暫時解不開該專案）；`join` 採信包內簽署者的依據是邀請碼本身（scrypt 加密具驗證性，只有持碼者能產生或解開）。
+- 2026-12-09 **步驟 7 完成：專案名稱寫入＋可取回專案清單**
+  - 做了什麼
+    - `sync-core`：發布時在 manifest 帶 `project_name`——沿用上一代的名稱；上一代沒有名稱（首次發布或舊版程式發布）時取本機 repo 資料夾名（不符顯示名稱規則則不帶）。沿用上一代是為了避免各裝置資料夾名不同而每次發布互相改名。
+    - 新增 `crates/app-service/src/available.rs`：`Service::available_projects()` 列出保管庫內本機解得開、且最新一代由可信裝置簽署的專案（名稱、代數、分支、tag、簽署裝置、發布時間、是否已登記在本機），另回報「尚未加密給本機」與「未通過驗證」的數量。只讀：先匯入信任清單（不發布）、不登記任何專案；完整驗證仍在取回／Pull 時進行。
+  - 改了哪些檔：新增 `crates/app-service/src/available.rs`；修改 `crates/sync-core/src/lib.rs`、`crates/app-service/src/lib.rs`、`crates/app-service/tests/invite.rs`。
+  - 驗證
+    - `tests/invite.rs` 新增 2 項（共 9 項通過）：新裝置不必知道專案 ID 即可列出 A 的兩個專案與名稱；B 的專案在 B 輪替前計入「尚未加密給本機」、輪替後出現；取回到不同名稱資料夾再發布，名稱維持原名、顯示本機登記位置；被撤銷裝置簽署的最新版本不列出；空保管庫回空清單、未設定保管庫回錯誤。
+    - `cargo test -p amagi-sync-core -p amagi-app-service` 全數通過（sync-core：1＋4＋14＋7＋17＋26；app-service：12＋9＋9＋7＋6＋10）。
+    - `cargo clippy --workspace --all-targets -- -D warnings` 與 `cargo fmt --all -- --check` 通過。
+- 2026-12-09 **步驟 8 完成：CLI 子命令**
+  - 做了什麼
+    - `device invite [--allow-dirty]`、`device invites`、`device invite-cancel <id>`、`device join --url --code [--git]`、`device sync`、`device notices [--ack]`、`project available`。
+    - 文字模式下，有尚未查看的信任名單變動時，任何成功或被拒的指令最後加一行提示（JSON 輸出不變；`device notices` 本身不加）。
+    - 服務層結果型別（`InviteInfo`、`InviteCancelled`、`Joined`、`AvailableProject(s)`、`TrustSyncReport`、`IgnoredTrustFile`）加上 `Serialize`；`dto.rs` 新增 `InviteCreatedDto`（唯一含祕密的 DTO：邀請碼只回傳一次，不實作 Debug／Clone）與 `TrustNoticeDto`；`TrustSyncReport::offline()`。
+    - exit code：邀請建立成功即 0（個別專案未輪替在文字與 `rotation.all_ok` 說明）；`device sync` 連不上保管庫為 3，單機／未設定保管庫為 0。
+  - 改了哪些檔：`crates/cli/src/app.rs`、`crates/cli/Cargo.toml`（加 `serde`，已在 lockfile）、`crates/cli/tests/cli.rs`、`crates/app-service/src/{dto.rs,invite.rs,available.rs,trust_sync.rs}`。
+  - 驗證：`cargo test -p amagi-sync-cli` 單元 1＋端到端 13 全數通過（新增 2 項：邀請→加入→列出→取回→反方向→通知與標示已查看；文字輸出、取消、單機同步）。clippy `-D warnings`、`cargo fmt --all -- --check` 通過。
+  - 過程中的失敗
+    - bash heredoc 夾帶 Rust 引號再次失敗，改用 Write 落檔。
+    - 既有測試 `d20_status_rotation_rotate_trust_export_import_and_restore` 的 commit 數 4≠3：`device rotate` 現在會先發布本機信任清單檔。屬步驟 5 引入的預期行為（當時未跑 CLI 測試而未發現）；比照 `t07` 在量測前先 `device sync`，兩項原斷言（計畫不發布、輪替只發布一次）不變。**既有測試的修改，交叉審查重點。**
+  - 設計補充：`device invite` 不另設 `--show-code` 確認旗標（該指令唯一目的即產生邀請碼；與 `recovery-key --show-secret` 不同，呈老爺確認）；`join` 的邀請碼由命令列參數傳入，會留在 shell 歷史，但邀請碼單次使用、用後即刪。
+- 2026-12-09 **步驟 9 完成：視窗後端指令與前端畫面**
+  - 做了什麼
+    - 後端（`desktop/src-tauri`）新增 11 個指令：`init`、`storage_add`、`join`、`invite_create`、`invites`、`invite_cancel`、`available_projects`、`restore`、`rotate`、`trust_notices`、`trust_notices_ack`；輸入空白一律回 `invalid_input`，其餘交給服務層。
+    - 前端新增三個元件：`SetupPanel.vue`（未初始化畫面的兩個入口：「我有邀請碼」／「這是第一台電腦」）、`InvitePanel.vue`（產生邀請碼、複製、逐專案重新加密結果、列出與取消未使用的邀請）、`AvailablePanel.vue`（保管庫裡可取回的專案：選位置與分支後取回）。
+    - 主畫面 `App.vue`：標題列加「邀請新電腦」；未設定保管庫時直接在畫面輸入位址（不再要求改用命令列）；信任名單變動通知區塊與「知道了」；專案列在待輪替時出現「重新加密」按鈕（未提交變更比照 Push 先確認）；取回成功訊息為「已取回專案：main 位於 …」。
+    - `text.ts` 新增通知、邀請、重新加密、取回、可取回專案等文字函式；建議取回位置只在專案名稱是單純資料夾名時才採用（名稱來自保管庫，不直接拿來組路徑）。
+    - CLI `restore` 成功訊息改為「已取回專案：<分支> 位於 <路徑>（commit …）」，JSON 不變。
+  - 改了哪些檔：`desktop/src-tauri/src/{core.rs,lib.rs}`、`desktop/src-tauri/tests/core.rs`、`desktop/src/{App.vue,api.ts,text.ts,text.test.ts,style.css}`、新增 `desktop/src/{SetupPanel.vue,InvitePanel.vue,AvailablePanel.vue}`、`crates/cli/src/app.rs`、`crates/cli/tests/cli.rs`。
+  - 驗證
+    - `desktop/src-tauri`：`cargo test` 9 項通過（新增 3 項：視窗完成第一台設定；邀請→加入→列出→取回→通知；視窗重新加密與取消邀請）；`cargo clippy --all-targets -- -D warnings` 通過。
+    - 前端：`npm test` 15 項通過（新增 6 項）；`npm run build`（`vue-tsc --noEmit`＋`vite build`）通過。
+    - CLI：`cargo test -p amagi-sync-cli` 1＋13 通過。
+    - **尚未以真實視窗驗證**（步驟 10 的 e2e 才會實際驅動視窗）。
+  - 過程中的失敗
+    - 改檔工具 `edlib.py` 的缺陷：同一檔案先 `sub` 再 `append` 時，`append` 重讀磁碟蓋掉 `sub` 的結果（`core.rs` 的 import 與測試輔助函式因而遺失，編譯錯誤才發現）。已修正工具（同檔多次修改以前一次結果為基礎）並補回。回查先前各步驟：同檔「先取代再附加」只發生在這一次。
+    - heredoc 內的反斜線再次被壓掉（`'\'` 變 `'\'`），以 `chr(92)` 補正。
+  - 與企劃的差異：取回訊息不含「第 N 代」——清單上的代數是列出當下的值，取回時可能已有更新的一代，寫進訊息可能不實；取回後該列的狀態會顯示實際情況。
+- 2026-12-09 **步驟 10 完成：全套驗證、真實視窗 e2e、突變檢查、文件**
+  - 做了什麼
+    - 全套驗證（主 workspace、桌面後端、前端）與 release 建置（視窗＋CLI）。
+    - `desktop/e2e/drive.mjs` 擴充第 10–14 節並以真實 release 視窗執行：A 產生邀請碼 → 全新資料目錄的 C 以位址＋邀請碼加入（先試錯碼）→ 列出並取回兩個專案 → C 反方向發布 → A Pull、看到通知並標示已讀 → 取消邀請、視窗內重新加密 → 第三台 F 在視窗完成第一台電腦設定。
+    - 突變檢查 11 項（腳本在 scratchpad，不入 repo）：逐一改壞關鍵檢查、跑對應測試、還原。
+    - 補一項測試 `d21_invite_whose_trust_list_omits_the_new_device_is_refused`（邀請包內的信任清單未列入新裝置時拒絕，且不留痕跡），讓 M9 有測試可抓。
+    - 文件：`DECISIONS.md` 新增 D21 與「待老爺決策」第 11 列；`ARCHITECTURE.md` 新增「邀請碼、信任名單自動同步、專案探索」並更新信任模型與 `app-ui` 列；`TASKS.md` 新增 D21 段（使用方式、如何重跑、證據、未涵蓋、已知限制、偏離企劃）。
+  - 改了哪些檔：`desktop/e2e/drive.mjs`、`crates/app-service/tests/invite.rs`、`DECISIONS.md`、`ARCHITECTURE.md`、`TASKS.md`。
+  - 驗證（皆實跑）
+    - 主 workspace：`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo test --workspace` 239 通過、0 失敗（exit 0）。
+    - 桌面後端：`cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings` exit 0；`cargo test` 9 通過。前端 `npm test` 15 通過、`npm run build` 通過（步驟 9 之後前端原始碼未再變動）。
+    - `npx tauri build --no-bundle`、`cargo build --release -p amagi-sync-cli` 成功。
+    - 實機 e2e：95 項全過、0 失敗（原 46＋新增 49）；截圖 `6-invite.png`、`7-joined.png` 已目視，版面正常。
+    - 突變檢查：11 項皆被對應測試抓到，還原後全綠。
+  - 過程中的失敗
+    - e2e 第一次執行卡在截圖（視窗未重繪時 `Page.captureScreenshot` 不回應），10 分鐘逾時；改為截圖前 `bringToFront`、5 秒未回應即略過之後的截圖。重跑時截圖正常，全數通過。
+    - 補充測試第一版的夾具錯誤（保管庫是空的，偽造函式找不到 `refs/heads/main`），導致最終驗證第一輪 `TEST_EXIT=101`（9 通過 1 失敗）。修正為先讓 A 發布一個專案再偽造。
+    - **突變檢查 M9 第一次的「被抓到」是假象**：當時對應測試本來就因上述夾具錯誤而失敗。修正測試、確認未突變時通過後重驗 M9，才成立。其餘 10 項所用的測試在突變前皆有通過紀錄；突變腳本本身不檢查基準，已在交辦單註明。
+  - 新查明的限制：`ManifestPayload` 為 `deny_unknown_fields`，舊版程式讀不了帶 `project_name` 的 manifest，也不認得 `trust/`、`invites/` 路徑——**所有電腦須同時更新到新版**（已寫入 `TASKS.md` 未涵蓋與交辦單，待老爺知悉）。
+  - 未涵蓋：見 `TASKS.md` D21 段「未涵蓋」（真實 GitHub、兩台實體電腦、發布競態重試、時間流逝的逾期、剪貼簿、新舊版混用）。
+- 2026-12-09 **步驟 11 進行中：Codex 交叉審查 r1**
+  - 交辦單：`.amagi/reports/2026-12-09-d21-invite-r1-brief.md`；待報告：`.amagi/reports/2026-12-09-d21-invite-r1-review.md`。
+- 2026-12-09 **步驟 11：交叉審查 r1 報告已到（14:05），逐項查證與評估完成；高風險項目待老爺裁決**
+  - 報告：`.amagi/reports/2026-12-09-d21-invite-r1-review.md`（R1–R4 高、R5–R7 中，另三項方案比較）。評估與處置：同前綴 `-resolution.md`。
+  - 天城逐項對照程式查證：七項核心事實皆屬實，無誤報。審查方獨立重跑正常流程通過；問題在例外路徑與一項完成度落差。
+  - 天城陳述不實之處（已在 resolution 更正）：「join 寫入前先完成全部驗證」不成立（信任合併與錨點檢查在寫入之後）；企劃的視窗「接上既有資料夾」未實作也未列為偏離；企劃的七項突變只跑了兩項。
+  - 已逕修（中風險、標準修法）：R5——CLI `device join` 移除 `--code`，邀請碼改從標準輸入讀取並於讀入後清除。改檔：`crates/cli/src/app.rs`、`crates/cli/Cargo.toml`、`crates/cli/tests/cli.rs`、`TASKS.md`、`ARCHITECTURE.md`。驗證：CLI clippy `-D warnings` 通過、`cargo test -p amagi-sync-cli` 1＋13 通過。
+  - 補跑突變檢查 5 項（企劃所列、第一批漏跑；新腳本先驗基準）：N1–N5 皆被測試抓到，原始檔已還原。
+  - 待老爺裁決後才施工：R1（先領取後啟用）、R2（加入的原子性）、R3（撤銷優先、復原金鑰撤銷記號、信任同步失敗時阻擋發布；不做連帶撤銷）、R4（發布前重查 Private）、R6（補做接上既有資料夾與 CLI 依名稱取回）、R7（補測試與輸出說明）；方案一（維持邀請包內含長效金鑰）、方案二（所有電腦同時更新）。
+  - 未重跑：R5 修改後尚未重跑整個 workspace 與視窗 e2e（只跑了 CLI 套件）；留待其餘修正完成後一併執行。
+- **步驟 11（續）：老爺裁決「照建議全修」（2026-12-09）**
+  - 裁決內容：R1–R4 全修（加入改為先在保管庫完成領取才算加入）；邀請包內含長效金鑰的設計維持，文件明寫邀請碼用後仍須保密；撤銷不連帶，改為通知；R6 補做視窗「接上既有資料夾」與 CLI 依名稱取回，錨點範圍改文件明訂；所有電腦同時更新寫入部署步驟；R7 保留信任清單檔可獨立發布，補測試與輸出說明；修正後送 r2 複審。
+- **r1 修正之一：加入流程與服務層（R1／R2／R3／R4）**
+  - 做了什麼：
+    - keystore：新增加入暫存紀錄 `join.dpapi`（`PendingJoin`）；`plan_trust_merge`（純計算）、`adopt_device`（可重複執行）、`add_revocations`；撤銷復原金鑰改為留下撤銷記號。
+    - 信任同步：匯入一批清單前先求出全部撤銷並一次套用（結果與檔案處理順序無關）；邀請「已被使用」改以「新裝置自己簽署、且本機已採用的信任清單檔存在」為證據；只剩本機但曾發布過清單者繼續同步；發布前未確認為 Private 時回報 `not_private`。
+    - 加入：整檔重寫為三段——檢查（不寫入）→ 領取（以 head 為條件，同一 commit 刪邀請包並發布新裝置的清單檔）→ 啟用（設定檔最後寫）。領取未完成時資料目錄維持未初始化，以同一組邀請碼接續；輸掉競爭者清除暫存。核對邀請包所記的保管庫位址須與輸入相同。
+    - 取消邀請：先同步確認未被領取；已被使用則拒絕並提示改用撤銷。
+    - 發布類操作（Push、批次 Push、輪替）：信任同步出錯或保管庫未確認為 Private 即中止；邀請發布每次嘗試前重查 Private。
+    - `init`：已領取未完成的加入不可改走第一台設定；未領取者作廢並清鏡像。
+  - 改檔：`crates/keystore/src/{lib.rs,join.rs}`、`crates/app-service/src/{invite.rs,trust_sync.rs,lib.rs}`、`crates/cli/src/app.rs`（移除 `pending` 文字）。
+  - 過程中的失敗：
+    - 既有測試 `d21_invite_code_is_single_use…` 因訊息改變失敗（已加入的資料目錄現在一律回「已初始化」），已更新斷言。
+    - 新測試三項第一次失敗皆為測試本身的錯：夾具用了裸庫不支援的 `update-index --force-remove`（改 `--index-info`）、`restore` 回傳型別斷言寫錯。
+    - `s09_public_blocks_every_publish_path` 出現一次「無法啟動 Git：存取被拒 (os error 5)」，重跑通過；屬既有的偶發環境問題，非本次引入。
+- **r1 修正之二：補測試**
+  - `tests/invite.rs` 新增 7 項（共 17）：領取未完成維持未初始化並可續做；領取後啟用失敗可不靠邀請包續做；兩台用同一組碼只有一台加入；已使用的邀請不可取消；逾期時已領取者不撤銷、邀請包消失且無領取證據則作廢；為另一個保管庫位址建立的邀請被拒；改走第一台設定會作廢未領取的加入。
+  - `tests/trust_sync.rs` 新增 6 項（共 12）：同批撤銷先於新增（被撤銷方排前、排後各跑一次）；互相撤銷兩者皆撤銷；撤銷的復原金鑰不被舊清單加回；只剩本機仍發布撤銷；被拒的 Push 仍發布待發布的信任清單檔且只動該檔；成功的 Push 先發布信任清單檔再發布專案。
+  - `tests/visibility.rs` 新增 2 項（共 12）：信任同步途中判定非 Private 時 Push 中止且保管庫無任何寫入；加入時保管庫未確認為 Private 則不領取（同時涵蓋沿用既有保管庫登記）。
+  - 結果：`cargo test -p amagi-app-service --test invite` 17 通過、`--test trust_sync` 12 通過、`--test visibility` 12 通過；app-service clippy `-D warnings` 通過。整個 workspace 尚未重跑（留待全套驗證）。
+  - 未涵蓋：信任同步「出錯」（非離線、非 Private）時中止發布的路徑，無合成資料可穩定觸發，僅靠程式審閱。
+- **r1 修正之三：撤銷通知、依名稱取回、接上既有資料夾、Push 的信任清單說明（R3(b)／R6／R7）**
+  - 做了什麼：
+    - 服務層：`devices_introduced_by`（撤銷不連帶，只列出該裝置曾引入、仍可信的裝置）；`take_trust_published`（Push 前是否另外發布了信任清單檔）；`project_attach`（既有 clone 接上保管庫裡的同一專案，依最新一代的全部分支與 tag 登記）。
+    - CLI：`restore --name`、`project add --name`、`device revoke` 列出曾引入的裝置、`push` 交代信任清單檔。
+    - 桌面：後端 `attach` 指令；可取回專案區塊的「接上既有資料夾」按鈕；Push 訊息的信任清單說明；`Joined` 移除 `pending`；設定畫面與邀請面板的說明文字。
+  - 改檔：`crates/app-service/src/{lib.rs,trust_sync.rs,available.rs,dto.rs}`、`crates/cli/src/app.rs`、`crates/cli/tests/cli.rs`、`desktop/src-tauri/src/{core.rs,lib.rs}`、`desktop/src-tauri/tests/core.rs`、`desktop/src/{api.ts,text.ts,text.test.ts,AvailablePanel.vue,InvitePanel.vue,SetupPanel.vue}`、`desktop/e2e/drive.mjs`。
+  - 驗證：CLI 1＋15 通過；桌面後端 10 通過；前端 16 通過、`vue-tsc` 通過。
+  - 過程中的失敗：
+    - CLI 新測試兩處預期寫錯（被拒的結束碼是 1 不是 2；`g07` 既有測試以完全相等比對 Push 文字，新增的說明行使其失敗，改為逐行比對）。
+    - **實機 e2e 抓到產品問題**：多分支專案接上後「無法取得狀態」（只登記了所選分支）。改為 `project_attach` 依保管庫已發布的全部分支與 tag 登記；補桌面後端的多分支測試與實機步驟。第一次 e2e 100 項中失敗 1 項，修正後 101 項全過。
+- **r1 修正之四：全套驗證與突變檢查**
+  - 主 workspace：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通過；`cargo test --workspace` 257 通過、0 失敗。
+  - 桌面：後端 fmt／clippy 通過、`cargo test` 10 通過；前端 `npm test` 16 通過、`npm run build` 通過；`npx tauri build --no-bundle` 與 release CLI 建置成功。
+  - 實機 `e2e/drive.mjs`：101 項全過。
+  - 突變檢查第三批 17 項（腳本每項先驗基準）：17 項全數被對應測試抓到，突變後原始檔已還原（還原後 cargo check 與格式檢查通過）。
+  - 未做：方案三（邀請包大小上限前移到讀取前）——儲存層的讀取介面沒有大小參數，本輪不改，列為已知限制。
+- **r1 修正之五：文件與交辦**
+  - `DECISIONS.md` D21 新增「r1 審查後的裁決」、待決表第 11–12 列；`ARCHITECTURE.md` D21 一節改寫加入、取消、信任同步、CLI 與視窗；`TASKS.md` 新增「D21 交叉審查 r1 修正」一節（修正內容、證據、過程中的失敗、未涵蓋、已知限制）。
+  - `.amagi/reports/2026-12-09-d21-invite-r1-resolution.md` 補上裁決與逐項處置表；產出 r2 複審交辦單 `-r2-brief.md`。
+  - 待辦：r2 複審報告（`-r2-review.md`）→ 逐項評估 → after-task-review → Commit 預覽（待老爺確認）。
+- **步驟 12：r2 複審報告與評估（2026-12-09）**
+  - 做了什麼：r2 交辦單 15:37 送出，背景盯報告檔（第一輪逾時後自動接力），報告於第二輪落檔。審查方結論「建議暫緩結案」：R4、R5 已解決；R1、R2、R3、R6、R7 部分解決；另列 F1–F4（高）、F5–F6（中）。
+  - 天城逐項對照程式查證：六項事實陳述皆屬實、無誤報。F3（預先套用撤銷只比對裝置 ID、未比對公鑰）是上一輪修 R3 時引入的缺口；F1 的離線取消是上一輪自選的做法。嚴重度天城對 F2、F4 評為中，其餘同審查方。
+  - 改檔：新增 `.amagi/reports/2026-12-09-d21-invite-r2-resolution.md`（逐項評估，狀態：待老爺裁決）；受審程式本步未動。
+  - 驗證：本步無程式變更；`git status` 除新增 r2 報告與 resolution 外不變。
+  - 待老爺裁決：F1–F4 的修法、F2(c) 發邀請端重跑多輪替一次是否改列已知限制、F3 撤銷從寬規則維持、F5 共同歷史的確認方式。裁決後施工、重跑全套驗證與突變檢查，建議再送 r3 複審（只限本輪差異）。
+- **步驟 13：r2 修正（2026-12-09，老爺裁決「照建議全修」）**
+  - **13-1 F3 撤銷預處理的身分判定**
+    - 做了什麼：`apply_revocations_first` 改以完整的裝置身分（ID＋公鑰）計算可信簽署者與已知身分；新增 `acceptable`（簽署者須與可信裝置完全相同、清單每一筆不得與已知金鑰矛盾）。把本機列為撤銷或未包含本機的清單維持不參與計算。
+    - 改檔：`crates/app-service/src/trust_sync.rs`、`crates/app-service/tests/trust_sync.rs`。
+    - 驗證：新增 3 項測試（冒名簽署、金鑰矛盾、撤銷或遺漏本機）通過。
+  - **13-2 F1 取消與到期改為先刪邀請包、後撤銷**
+    - 做了什麼：邀請紀錄新增 `cancel_requested`（`invite_request_cancel`）；`tidy_invites` 對逾期或已要求取消者只把刪除排入發布，發布成功後由 `finish` 撤銷、結案，並再發布一次本機的信任清單檔；`invite_claimed` 改為直接驗證保管庫裡由該裝置簽署的清單檔；`invite_cancel` 改寫為「登記 → 同步 → 回報已完成或待完成」；`claim_invite` 每次嘗試重取時間。
+    - 改檔：`crates/keystore/src/invites.rs`、`crates/app-service/src/{trust_sync.rs,invite.rs}`、`crates/app-service/tests/invite.rs`。
+    - 驗證：新增 4 項測試（離線取消不撤銷已加入者、刪除被拒時不撤銷與競爭、到期兩段式、領取證據）通過；既有離線取消測試依新行為改寫。
+  - **13-3 F2 加入紀錄的核對與殘留清理**
+    - 做了什麼：加入紀錄新增 `attempted`，送出領取前先寫入；新增 `drop_unfinished_join`／`claim_state`，丟棄前向保管庫核對（已領取保留、無法確認保留、確認未領取才作廢），`init` 與 `join` 共用；設定檔寫成後清暫存失敗不再回錯，殘留者由信任同步清除；加入紀錄寫不進去時清掉鏡像；`discard_join` 先刪鏡像再清紀錄。(c) 發邀請端重跑多輪替一次依裁決不修。
+    - 改檔：`crates/keystore/src/join.rs`、`crates/app-service/src/{invite.rs,lib.rs,trust_sync.rs}`、`crates/app-service/tests/invite.rs`。
+    - 驗證：新增 3 項測試（結果未確認的三種入口、啟用後殘留、紀錄寫不進去）通過。
+  - **13-4 F4 發布前必須取得有效的同步結果**
+    - 做了什麼：`trust_sync_before_publish` 改為迴圈：出錯、非 Private、連不上皆中止；遠端同時更新則重新同步，至多 3 次。`Published` 區分 `Raced`／`Offline`，報告新增 `remote_moved`／`lost_connection`。
+    - 改檔：`crates/app-service/src/{lib.rs,trust_sync.rs}`、`crates/app-service/tests/trust_sync.rs`。
+    - 驗證：新增 3 項測試（連不上、同步出錯含批次與輪替、持續更新）通過；r1 自陳「同步出錯即中止沒有測試」已補上（以損毀的邀請紀錄檔觸發）。
+  - **13-5 F5 接上前驗證共同歷史**
+    - 做了什麼：`project_attach` 先檢查是 Git 專案，登記後以 `status` 取得保管庫版本到隔離 ref 並驗證（主要分支須在本機、任何分支不得無共同祖先）；不過則以新增的 `Journal::remove_project` 回復登記並清掉隔離 ref。CLI `project add --name` 併用 `--tag` 或多個 `--branch` 報錯。
+    - 改檔：`crates/app-service/src/available.rs`、`crates/journal/src/lib.rs`、`crates/cli/src/app.rs`、`crates/journal/tests/journal.rs`、`crates/cli/tests/cli.rs`、`desktop/src-tauri/tests/core.rs`、`desktop/e2e/drive.mjs`。
+    - 驗證：journal 新增 1 項、CLI 新增 1 項、桌面後端擴充 1 項皆通過；實機新增 1 項通過。
+  - **13-6 F6 信任清單已發布的交代**
+    - 做了什麼：發布類操作取鎖後歸零記號、同步發布成功時設起；`BatchResult`／`BatchResultDto` 新增 `trust_published`；CLI 在 `run` 結尾對 Push、批次、輪替統一附加（含出錯）；桌面後端 `push`／`rotate` 出錯時接在錯誤訊息後；前端新增 `pushView`／`withTrustNote`，`rotateOutcome` 一併處理，`App.vue` 以 `trustNoted` 把說明帶過確認；取消邀請的訊息區分「已取消並撤銷」與「已登記、尚未完成」；邀請清單標示取消中；撤銷時註明「曾引入的裝置」紀錄可能不完整。
+    - 改檔：`crates/app-service/src/{lib.rs,dto.rs,trust_sync.rs}`、`crates/cli/src/app.rs`、`desktop/src-tauri/src/core.rs`、`desktop/src/{api.ts,text.ts,App.vue,InvitePanel.vue,text.test.ts}`、`crates/cli/tests/cli.rs`、`desktop/src-tauri/tests/core.rs`、`crates/app-service/tests/trust_sync.rs`。
+    - 驗證：服務層新增 1 項、CLI 新增 1 項並擴充 1 項、桌面後端新增 1 項、前端新增 1 項並改寫 1 項，皆通過。
+  - **13-7 全套驗證、實機與突變檢查**
+    - 主 workspace：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通過；`cargo test --workspace` 273 通過、0 失敗。
+    - 桌面：後端 fmt／clippy 通過、`cargo test` 11 通過；前端 `npm test` 17 通過、`vue-tsc --noEmit` 通過；release CLI 與 `npx tauri build --no-bundle` 建置成功。
+    - 實機 `e2e/drive.mjs`：102 項全過。實機建置之後只再改過 `trust_sync.rs` 的一段註解與一項測試，未重新建置。
+    - 突變檢查第四批 25 項：24 項被抓到；1 項（撤銷預處理只比對簽署者的裝置 ID）未被抓到，查明為等價突變——清單格式檢查要求簽署者列在 devices 內，冒名清單必先被「與已知金鑰矛盾」擋下。第三批 17 項重跑：13 項原位置被抓到，4 項重新定位後被抓到。突變後原始檔皆已還原。
+    - 過程中的失敗：
+      - 既有離線取消測試如預期失敗一次（行為反轉），已依新行為改寫。
+      - 測試本身的錯四處（桌面測試函式名寫錯、CLI 測試情境設定不對、重新加密對未登記資料夾的回傳型別判斷錯、一處 clippy）；實機腳本新增的一行有換行字元寫錯，第一次執行為語法錯誤，修正後 102 項全過。皆未改產品程式來遷就。
+      - 為補齊 F3 判定曾多加一道「清單須包含本機」的檢查，隨後發現呼叫端早已過濾，已移除重複的檢查；另一項想單獨驗證簽署者金鑰的測試無法以合法格式的清單建構，已移除並改記為等價突變。
+  - **13-8 文件與交辦**
+    - `DECISIONS.md` D21 新增「r2 審查後的裁決」並在兩處 r1 條文註明已調整；`ARCHITECTURE.md` D21 一節依現況改寫取消、領取證據、發布前把關、接上驗證與介面；`TASKS.md` 新增「D21 交叉審查 r2 修正」一節。
+    - `.amagi/reports/2026-12-09-d21-invite-r2-resolution.md` 補上裁決與逐項處置；產出 r3 複審交辦單 `-r3-brief.md`（只限本輪差異）。
+    - 待辦：r3 複審報告（`-r3-review.md`）→ 逐項評估 → after-task-review → Commit 預覽（待老爺確認）。
+- **步驟 14：r3 複審報告與評估（2026-12-09）**
+  - 做了什麼：r3 交辦單送出後背景盯報告檔，報告於第一輪等待內落檔。審查方結論「建議暫緩結案」：F1、F3 可關閉；F2、F4、F5、F6 部分解決；另列 G1–G3（高）、G4（中）。第四批突變未被抓到的一項，審查方同意為等價突變（記為 24 被抓、1 條件等價）。
+  - 天城逐項對照程式查證：四項事實陳述皆屬實、無誤報，且都落在 r2 修正新寫的程式裡。
+    - G1：結果不明的加入只讀一次保管庫就判定「未領取」，擋不住「稍後才完成」的領取。天城評為中（審查方評高）。
+    - G2：取消收尾的第二次發布沒有重新匯入其他裝置的清單；邀請內的輪替沒有共用發布前把關。
+    - G3：接上驗證不過時的回復會刪掉該資料夾原有的 Amagi ref（含復原點）；登記、驗證、回復分三次取鎖，可能留下登記。
+    - G4：取消部分成功或發布後出錯時，訊息會說反或漏報；發布記號設得太晚。
+  - 改檔：新增 `.amagi/reports/2026-12-09-d21-invite-r3-resolution.md`（逐項評估，狀態：待老爺裁決）；受審程式本步未動。
+  - 驗證：本步無程式變更；`git status` 除新增 r3 報告與 resolution 外不變。
+  - 待老爺裁決：G1 的判定規則與等待上限、G2 的修法、G3 採「先驗證、通過才登記」、G4 併同施工；修正後是否再送 r4。
+- **步驟 15：r3 修正（2026-12-10，老爺裁決「照建議全修」）**
+  - 裁決內容：G1 依建議（送出領取時記下保管庫版本與時間；版本沒變時 10 分鐘內保留紀錄）；G2 收尾後重新走完整同步、建立邀請改用發布前把關；G3 改為「先驗證、通過才登記」，只還原本次變動的 ref；G4 取消結果分開表示刪包、撤銷、通知，記號先設後記帳。修完後依建議送 r4（只限本輪差異）。
+  - 施工順序：G2 → G4（同一段程式）→ G1 → G3 → 全套驗證、實機、突變檢查 → 文件與 r4 交辦。
+  - **15-1 G2 收尾重走完整同步、邀請共用把關**
+    - 做了什麼：`trust_sync_locked` 拆出 `trust_sync_round`（取得 head → 匯入 → 整理邀請 → 發布）；收尾撤銷了裝置時回 `Round::Again`，從取得 head 重走一輪，最多 3 輪，仍未收斂則記為延後並標 `remote_moved`。原本「第二次取得 head 後只發布本機清單」的捷徑移除。每輪重複回報的略過檔案去重。`trust_sync_before_publish` 抽出 `trust_sync_gate(stop, short)`，`invite` 改用它（訊息「本次不建立邀請」），原本只擋離線與非 Private。
+    - 改檔：`crates/app-service/src/{trust_sync.rs,lib.rs,invite.rs}`。
+  - **15-2 G4 取消結果分項、記號先設後記帳**
+    - 做了什麼：`InviteCancelled` 新增 `unannounced`（已撤銷、尚未通知其他電腦的原因）與 `trust_published`；`invite_cancel` 每次同步後依本機現況判定（紀錄仍在＝未完成；紀錄已結案且已撤銷＝完成，撤銷是否發布看這次同步有無延後；結案而未撤銷＝已被領取），同步出錯也照本機現況回報，不再一律說成「尚未撤銷」。發布成功時先設 `trust_published` 記號再寫 journal。CLI 與視窗的取消訊息分三種：完成且已通知、完成但尚未通知、尚未完成（後者另交代途中發布的信任清單還不含這筆取消）。
+    - 改檔：`crates/app-service/src/{invite.rs,trust_sync.rs}`、`crates/cli/src/app.rs`、`desktop/src/{api.ts,text.ts,text.test.ts}`。
+  - **15-3 G1 領取結果不明的判定**
+    - 做了什麼：加入紀錄新增 `attempt_head`、`attempted_at`（serde 預設值相容舊紀錄），每次送出領取前寫入；新增 `CLAIM_SETTLE_SECS`（600 秒）、`claim_may_land`：保管庫仍是送出時的版本且未滿 10 分鐘才視為可能還會生效。`claim_state`（改走第一台設定、換邀請碼）與 `claim_invite` 的所有放棄路徑（含逾期、邀請包不見）共用此判定，可能生效時回「尚未確定」並保留紀錄。沒有記下版本與時間的舊紀錄比照先前做法。
+    - 改檔：`crates/keystore/src/join.rs`、`crates/app-service/src/{invite.rs,lib.rs}`。
+  - **15-4 G3 先驗證、通過才登記**
+    - 做了什麼：`project_attach` 全程只取一次鎖（拆出 `available_projects_locked`）；驗證改在正式 journal 的暫存副本（`Journal::copy_to`，`VACUUM INTO`）上試登記並以 `engine_run_in` 取得狀態，副本用完即刪；驗證前記下該資料夾 `refs/amagi/*`、`refs/remotes/amagi/*` 的快照，不過時只刪新增、改回被改動、補回被刪除者，還原失敗併同原因回報；通過才寫入正式登記。r2 新增的 `Journal::remove_project` 與其測試移除，改為 `copy_to` 與其測試。
+    - 改檔：`crates/app-service/src/{available.rs,lib.rs}`、`crates/journal/src/lib.rs`、`crates/journal/tests/journal.rs`。
+  - **15-5 測試**
+    - `tests/invite.rs` 新增 7 項（共 31）：延遲生效的領取在逾期後仍被接受；超過等待上限才因逾期作廢；保管庫已前進時可立即改用另一組邀請碼；取消收尾的再發布先匯入兩次發布之間出現的他機清單（以保管庫 post-receive hook 在第一次推送後注入）；邀請遇持續更新時不建立、不輪替；取消已撤銷但撤銷未通知其他電腦（以 pre-receive hook 只接受第一次推送）；接錯資料夾時正式登記不變、原有 Amagi 參照（含復原點）原樣保留、暫存副本已刪。既有 `d21_first_computer_setup_discards_an_unclaimed_join` 依 G1 新行為改寫（等待上限內不丟、過了才丟）。
+    - `crates/journal/tests/journal.rs`：`d21_remove_project…` 換成 `d21_copy_to_makes_an_independent_snapshot`。CLI 新增 1 項（取消文字分「已通知」與「尚未通知」）。前端取消測試擴充三種訊息。
+    - 結果：`cargo test -p amagi-app-service --test invite` 31 通過；CLI 新測試通過。過程中的失敗：第一次跑既有測試時 `d21_first_computer_setup_discards_an_unclaimed_join` 如預期失敗（行為改變），已改寫。
+  - **15-6 全套驗證、突變檢查、實機**
+    - 主 workspace：`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo test --workspace --no-fail-fast` 281 項（第一次執行在 `sync-core` 中途中斷，以 `-p amagi-sync-core --no-fail-fast` 補跑），280 通過、1 項失敗為既有偶發問題，重跑通過。
+    - 桌面後端：`cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings` exit 0；`cargo test` 11 通過。前端：`npm test` 17 通過；`vue-tsc --noEmit` exit 0。release CLI 與 `npx tauri build --no-bundle` 建置成功；實機 `e2e/drive.mjs` 102 項全過。
+    - 突變檢查第五批 11 項（`scratchpad/mutate6.py`），還原後全綠：全部被抓到。其中 R9「驗證不過不還原參照」第一次未被抓到——測試預放的隔離參照使引擎無法快轉、直接報錯而未寫入任何參照；補「只預放復原點」的情境後抓到（R9、R10 重跑皆抓到）。屬測試不足，未改產品程式。
+    - 既有偶發：平行測試時 git 子行程偶發失敗，本輪 4 次（`trust_sync.rs` 兩項、`sync.rs` `t01` 兩次；三次為 Push 讀回 `ls-tree` 失敗、一次為測試夾具的 git 指令失敗），單獨重跑皆過。本輪未改 `sync-core`／`storage-git`，不處理，另列。
+    - 文件：`DECISIONS.md`（D21「r3 審查後的裁決」、待決第 13 列定案）、`ARCHITECTURE.md`（D21 一節）、`TASKS.md`（「D21 交叉審查 r3 修正」）已更新。
+  - **15-7 r4 交辦**：`.amagi/reports/2026-12-10-d21-invite-r4-brief.md`（只限 r3 之後的差異）。
+
+- **步驟 16：r4 報告評估（2026-12-10）**
+  - 報告：`.amagi/reports/2026-12-10-d21-invite-r4-review.md`。結論「建議暫緩結案」：G1、G2 已解決；G3、G4 部分解決；新列 H1（高：接上失敗的還原會倒退或刪除其他操作寫的參照，含復原點；正式登記失敗時留下參照）、H2（中：接上成功後丟失驗證取得的信任點、已發布快取、首次來源）、H3（中：取消時已撤銷卻說未撤銷；發布後記帳失敗卻說未通知）。
+  - 天城查證：三項事實全部屬實、無誤報。評估與建議修法：`.amagi/reports/2026-12-10-d21-invite-r4-resolution.md`。
+  - 狀態：老爺 2026-12-10 裁決「照建議全修」，見步驟 17。
+
+- **步驟 17：r4 修正（2026-12-10，老爺裁決「照建議全修」）**
+  - 裁決內容（依 r4 resolution 各項建議）：
+    - H1：採審查方方案——引擎記下本次實際寫入的隔離參照（名稱、寫入值、寫入前的值），接上失敗（含正式登記寫入失敗）時只還原「目前仍等於寫入值」者，不符者保留並列名；移除前後快照比對。
+    - H2：正式登記後在正式登記資料上再查一次狀態（盡力而為，失敗不撤銷登記，回報提示）。
+    - H3：`InviteCancelled` 新增 `revoked`（本機是否已撤銷），每條路徑查本機狀態；`unannounced` 措辭改為「還無法確認其他電腦已得知」。
+    - G2 邊界（建立邀請把關後、發布前的時間差）：本輪不修，列入已知限制。
+  - 施工順序：H1 → H2 → H3 → 補測試 → 全套驗證、突變、實機 → 文件。
+  - **17-1 H1 只還原自己寫的**
+    - 做了什麼：`sync-core` 新增 `RefWrite`（名稱、寫入值、寫入前的值）與 `Engine::isolated_ref_writes()`，fetch 每次成功寫入隔離 ref 即記錄。`verify_attach` 改為回傳 `(結果, 寫入清單)`；`project_attach` 在驗證不過**或正式登記寫入失敗**時以 `undo_ref_writes` 由後往前、帶寫入值為舊值條件還原（寫入前不存在者刪除），已被他人改動者 Git 拒絕即保留並列名。`amagi_refs`／`restore_amagi_refs`（前後快照比對）移除。Service 新增測試用掛鉤 `with_attach_probe`（驗證完成、還原或正式登記之前呼叫一次）。
+    - 改檔：`crates/sync-core/src/lib.rs`、`crates/app-service/src/{available.rs,lib.rs}`。
+  - **17-2 H2 接上後補查狀態**
+    - 做了什麼：正式登記後在正式登記資料上再跑一次引擎 `status`，補上信任點、已發布快取、首次信任來源；失敗不撤銷登記，`ProjectAdded.status_note` 帶說明（一般登記為 `None`），CLI 文字與 JSON `status_note` 顯示。視窗接上後本就會刷新狀態，不另顯示。
+    - 改檔：`crates/app-service/src/{available.rs,lib.rs}`、`crates/cli/src/app.rs`。
+  - **17-3 H3 取消結果帶本機撤銷狀態、措辭**
+    - 做了什麼：`InviteCancelled` 新增 `revoked`，每輪同步後都查本機撤銷狀態；未完成但已撤銷時 CLI／視窗改說「已在本機撤銷，邀請尚未從保管庫移除，之後同步自動完成」，不再要求再撤銷一次。`unannounced` 措辭由「尚未通知其他電腦」改為「還無法確認其他電腦已得知」；同步出錯時原因註明「無法確認是否已發布」。
+    - 改檔：`crates/app-service/src/invite.rs`、`crates/cli/src/app.rs`、`desktop/src/{api.ts,text.ts}`。
+  - **17-4 測試**
+    - `tests/invite.rs` 新增 5 項（共 36）：驗證期間他人留下的復原點不被刪、引擎寫的隔離 ref 被還原、同一隔離 ref 被他人再改寫時保留並說明；正式登記寫不進去（資料庫唯讀）時驗證寫入的隔離 ref 不留、恢復後接得上；接上後不先查狀態即有首次信任來源、斷線時顯示最後確認狀態；驗證後保管庫才斷線時仍完成登記並帶 `status_note`；離線先手動撤銷再取消時回 `revoked`、連上後完成。既有 G4 測試加斷言 `revoked`。
+    - CLI `d21_cancel_text…` 改措辭斷言並新增「離線先撤銷再取消」段；前端取消測試改措辭並新增已撤銷的未完成情況。
+    - 結果：`tests/invite.rs` 36 通過；CLI 該項通過；前端 17 通過。
+  - **17-5 全套驗證、突變、實機**
+    - 主 workspace：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo test --workspace --no-fail-fast` 286 項全過（本次未出現既有偶發）。
+    - 桌面後端：fmt、clippy `-D warnings` exit 0；`cargo test` 11 通過。前端 `npm test` 17 通過；`vue-tsc --noEmit` exit 0。release CLI 與 `npx tauri build --no-bundle` 成功；實機 `e2e/drive.mjs` 102 項全過。
+    - 突變檢查第六批 8 項（`scratchpad/mutate7.py`），還原後全綠，全部被抓到：還原不帶舊值、正式登記失敗不還原、引擎不記錄寫入（兩項測試皆抓到）、接上後不再查狀態、補查失敗即整個失敗、未完成時不查本機撤銷（服務層、CLI、視窗各一）。第五批 R9、R10 所針對的 `restore_amagi_refs` 已移除，由 S1、S3 取代。
+    - 文件：`DECISIONS.md`（D21「r4 審查後的裁決」）、`ARCHITECTURE.md`、`TASKS.md`（「D21 交叉審查 r4 修正」）、`-r4-resolution.md` 已更新。
+  - **17-6 r5 交辦**（老爺 2026-12-10「送 r5 複審」）：`.amagi/reports/2026-12-10-d21-invite-r5-brief.md`（只限 r4 之後的差異）；報告待落 `-r5-review.md`。
+
+- **步驟 18：r5 報告評估（2026-12-10）**
+  - 報告：`.amagi/reports/2026-12-10-d21-invite-r5-review.md`。結論「建議暫緩整體結案」：H1 已解決；H2、H3、G3、G4 部分解決；新列 I1（中：桌面丟掉 `status_note`）、I2（中：取消把本機紀錄推論成保管庫狀態，附註與已領取分支措辭不符，同步出錯時已領取可能被說成已取消）、I3（低–中，既有：首次來源與信任點非同一交易，中斷後不再補回）、I4（低，既有：一次性 incoming 參照刪除失敗不回報）。
+  - 天城查證：四項全部屬實、無誤報。評估與建議修法：`.amagi/reports/2026-12-10-d21-invite-r5-resolution.md`。
+  - 狀態：老爺 2026-12-10 裁決「四項全修」，見步驟 19。
+
+- **步驟 19：r5 修正（2026-12-10，老爺裁決「四項全修」）**
+  - 裁決內容（依 r5 resolution 各項建議）：I1 桌面 attach 回傳帶 `status_note` 並顯示；I2 取消措辭不斷言保管庫狀態、附註不說「還不含」、已領取分支查撤銷、結案種類改查 journal 信任事件；I3 首次來源與信任點同一交易；I4 一次性參照清理帶預期值、刪不掉者交給 `undo_ref_writes` 再試並列名。
+  - 施工順序：I1 → I2 → I3 → I4 → 測試 → 全套驗證、突變、實機 → 文件。
+  - **19-1 I1 視窗顯示補查說明**
+    - 做了什麼：桌面 `core::attach` 改回傳 `Attached { project, status_note }`，Tauri 指令與 `api.ts` 同步；`AvailablePanel` 把說明交給 `attachMessage(repo, statusNote)`，有說明時以 refused 語氣照實交代，不說成一般成功。
+    - 改檔：`desktop/src-tauri/src/{core.rs,lib.rs}`、`desktop/src/{api.ts,AvailablePanel.vue,text.ts}`；測試 `desktop/src-tauri/tests/core.rs`（新增 `d21_attach_passes_the_follow_up_status_note_to_the_window`：驗證後保管庫斷線，說明帶到回傳，之後重新查詢成功也不影響）、`desktop/src/text.test.ts`。
+    - 結果：桌面 `cargo test --test core d21_attach` 2 通過；`npm test` 17 通過；`vue-tsc` exit 0。
+  - **19-2 I2 取消判定與措辭**
+    - 做了什麼：`invite_cancel` 已被領取的分支也查本機撤銷，已撤銷時不再要求撤銷；紀錄已結案時以 journal 最後一筆邀請結案事件（`InviteUsed`／`InviteCancelled`／`InviteExpired`）判定是否被領取，不靠這次同步的回傳（出錯時會遺失）。CLI／視窗「收尾未確認但已撤銷」不再斷言邀請包仍在保管庫；另發布信任清單的附註在已撤銷時不加「還不含」。新增測試用掛鉤 `Service::with_tidy_fault`（每輪整理邀請後呼叫，回傳 `Some` 即讓同步出錯）。
+    - 改檔：`crates/app-service/src/{invite.rs,lib.rs,trust_sync.rs}`、`crates/cli/src/app.rs`、`desktop/src/text.ts`；測試 `tests/invite.rs` 新增 3 項（領取＋手動撤銷後取消說已被使用且不要求撤銷；整理後同步出錯仍判為已被使用；真正取消而結案後出錯仍判為已取消並說無法確認）、CLI 與前端加措辭斷言。
+    - 結果：`tests/invite.rs` `d21_cancel` 8 通過；前端 17 通過。
+    - 已知殘餘：認出領取時先移除紀錄、後寫 `InviteUsed` 事件；兩步之間失敗則無事件可查，仍可能說成已取消（需磁碟或資料庫錯誤）。調換順序會在移除失敗時重複產生通知，本輪不動。
+  - **19-3 I3 首次來源與信任點同一交易**
+    - 做了什麼：journal 新增 `record_trust_first`（與 `record_trust` 共用 `write_trust`，同一交易內 `INSERT OR IGNORE first_trust`）；引擎首次信任改呼叫它，移除之後分開寫的 `record_first_trust` 呼叫。已發布快取維持另寫。
+    - 改檔：`crates/journal/src/lib.rs`、`crates/sync-core/src/lib.rs`；測試 `crates/journal/tests/journal.rs` 新增 `d21_first_trust_origin_is_written_together_with_the_trust_point`。
+    - 結果：journal 24 通過。未涵蓋：引擎層「信任點寫入後、快取寫入失敗」無法以測試製造；拆回兩次寫入的突變不會被測試抓到，只能以程式碼審閱確認。
+  - **19-4 I4 一次性參照清理回報**
+    - 做了什麼：`repo.rs` 新增 `delete_ref_cas`；`apply_object`（改為 `&mut self`）清除 `refs/amagi/incoming/*` 時以目前值為預期值，刪不掉者記入 `isolated_writes`（原本不存在），交給 `undo_ref_writes` 再試，仍失敗即併入錯誤列名。
+    - 改檔：`crates/sync-core/src/{lib.rs,repo.rs}`；測試 `tests/invite.rs` 新增 `d21_attach_names_one_time_refs_it_could_not_clean_up`（預先佔住 `packed-refs.lock` 讓刪除失敗）。
+    - 結果：`tests/invite.rs` `d21_attach` 6 通過。
+  - **19-5 全套驗證、突變、實機**
+    - 主 workspace：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo test --workspace --no-fail-fast` 291 項全過（r4 為 286；本次未出現既有偶發）。桌面後端：fmt、clippy `-D warnings` exit 0；`cargo test` 12 通過。前端 `npm test` 17 通過；`vue-tsc --noEmit` exit 0。release CLI 與 `npx tauri build --no-bundle` 成功；實機 `e2e/drive.mjs` 102 項全過。突變檢查第七批 10 項（`scratchpad/mutate8.py`），還原後原始檔乾淨，全部被抓到：I1 桌面丟掉說明、視窗文字不看說明；I2 已領取分支不查撤銷、不查結案事件、任何結案事件都當成已領取、CLI 斷言邀請包仍在、視窗已撤銷仍說還不含；I3 引擎首次信任不記來源、journal 不在同一交易記來源；I4 刪不掉的一次性參照不記錄。第一次執行因主控台編碼輸出亂碼、無法判讀，以 UTF-8 重跑取得上述結果。
+    - 文件：`DECISIONS.md`（D21「r5 審查後的裁決」，含已知限制）、`ARCHITECTURE.md`（標題改 r1–r5、invite_cancel 與 attach 說明）、`TASKS.md`（「D21 交叉審查 r5 修正」）、`-r5-resolution.md` 已更新。
+
+### after-task-review（2026-12-10，D21 邀請碼工作線）
+
+- 專案內仍沒有 `.amagi/after-task-review.md`，比照 M2 以自問方式回顧，未建立該檔。
+- 需求是否達成：邀請碼加入新裝置、信任名單自動同步、專案探索（取回／接上既有資料夾）、邀請取消與逾期、視窗三個面板均完成；五輪交叉審查共 r1–r5 的發現全部依老爺裁決修正。老爺 2026-12-10 裁決不送 r6，直接提交。
+- 證據是否客觀：最後一次全套（步驟 19-5）主 workspace 291／0、桌面後端 12、前端 17、vue-tsc、release 建置、實機 e2e 102／0、突變第七批 10／10，皆天城親跑；r3–r5 各輪另有突變批次（11、8、10 項）。
+- 未解風險：
+  - 真實 GitHub Private 保管庫與兩台實體電腦的跨機驗收（含反方向）未做——是本工作線最大的未驗證部分。
+  - 已知限制三項（列於 `DECISIONS.md` D21）：建立邀請把關後、發布前的時間差；中斷後重跑多輪替一次；認出已被領取時移除紀錄與寫入事件之間失敗會說成已取消。
+  - 平行測試時 git 子行程偶發失敗的根因仍未明（r4、r5 兩次全套未出現）。
+  - 新增兩個 `pub` 測試掛鉤（`with_attach_probe`、`with_tidy_fault`），正式程式不設定。
+- 流程檢討：
+  - 五輪審查中，每一輪都在前一輪新寫的程式裡找到問題（尤其「部分失敗時怎麼說」與「還原會不會動到別人的東西」）。部分失敗的路徑應在第一次設計時就列出所有中途中斷點並逐一定義結果，而不是等審查逐點發現。
+  - 突變檢查兩度抓到「測試不足」（r3 的 R9、r5 的輸出亂碼）：突變結果一律寫檔並以 UTF-8 讀取，未被抓到者先補測試再算數。
+  - 措辭類修正（r3 G4、r4 H3、r5 I2）連續三輪：介面文字應以「本機確知的事」為準撰寫，不從本機狀態推論遠端狀態。
+- 歸檔：本工作線提交後仍有跨機驗收未做，屬未結案；依規則保留於本檔，提交後只更新狀態，不搬移（是否改為歸檔、跨機驗收另立工作線，待老爺裁決）。
