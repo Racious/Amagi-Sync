@@ -1241,3 +1241,23 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
   - 突變檢查兩度抓到「測試不足」（r3 的 R9、r5 的輸出亂碼）：突變結果一律寫檔並以 UTF-8 讀取，未被抓到者先補測試再算數。
   - 措辭類修正（r3 G4、r4 H3、r5 I2）連續三輪：介面文字應以「本機確知的事」為準撰寫，不從本機狀態推論遠端狀態。
 - 歸檔：本工作線提交後仍有跨機驗收未做，屬未結案；依規則保留於本檔，提交後只更新狀態，不搬移（是否改為歸檔、跨機驗收另立工作線，待老爺裁決）。
+
+## 工作線：0.2.0 安裝版發布與跨機驗收（2026-12-10 起，進行中：步驟 1 施工中）
+
+- 起因：老爺 2026-12-10「還是我們先打包一版可安裝的應用來側」「要有Release的訊息 之後再做自動更新」。跨機驗收計畫（A 公司、B 旁邊那台、C 在 A 上模擬的全新電腦、D 家裡那台）改以安裝版進行。
+
+### 步驟清單
+
+1. 版號 0.1.0 → 0.2.0（workspace、桌面 Cargo／tauri.conf／package.json）；開啟 NSIS 打包（只裝給目前使用者）
+2. 新增 `CHANGELOG.md`，0.2.0 一節兼作 Release 說明
+3. 建置安裝程式；驗證既有測試不受影響
+4. Commit 預覽（版號、Tag `v0.2.0`）→ Push 預覽（含 tag）→ GitHub Release（方式待老爺決定：`gh` 未安裝）
+5. A 安裝試跑（老爺操作），確認讀得到正式資料
+6. 跨機驗收階段一～四（見 12/10 對話所呈計畫）
+7. 自動更新：延後，另立
+
+### 步驟結果
+
+- 步驟 1（2026-12-10）：版號 0.1.0 → 0.2.0：`Cargo.toml`（workspace）、`desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json`、`desktop/package-lock.json`（根兩處）。`tauri.conf.json` 打包改 `active: true`、`targets: ["nsis"]`、`installMode: currentUser`、語言 TradChinese，補 publisher／category／shortDescription。程式碼中無寫死的版號。
+- 步驟 2（2026-12-10）：新增 `CHANGELOG.md`（0.2.0 新增／變更／升級須知／安裝需求／已知限制；0.1.0 摘要）。0.2.0 一節兼作 Release 說明。
+- 步驟 3（2026-12-10）：`npx tauri build` exit 0，產出 `desktop/src-tauri/target/release/bundle/nsis/Amagi Sync_0.2.0_x64-setup.exe`（4,177,382 bytes，3.98 MiB；SHA-256 `445f682f45500ddbc9d77d293c00512e5b399d9394051521d9db0b904d2a6848`）。NSIS 3.13 與 nsis-tauri-utils 0.6.1 由 tauri-cli 自 GitHub 下載並驗 hash。`cargo test --workspace --no-fail-fast` 291 passed／0 failed（兩個 Cargo.lock 只有自家 crate 版號變動）；前端 `npm test` 17/17；`vue-tsc` 0。未涵蓋：安裝程式實際安裝、啟動（步驟 5 由老爺在 A 操作）。
