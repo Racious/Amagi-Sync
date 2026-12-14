@@ -1,0 +1,117 @@
+# 發布（D22）：推送 v* 標籤時，測試通過才建置 Windows 安裝程式、簽署更新檔並建立 GitHub Release。
+# 已安裝的程式從本倉 Release 的 latest.json 得知新版，並以內建公鑰驗證更新檔簽章。
+#
+# 需要的 repository secrets：
+#   TAURI_SIGNING_PRIVATE_KEY            更新簽章私鑰（tauri signer generate 產生的內容）
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD   該私鑰的密碼（目前的金鑰無密碼，可不設定）
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# 同一個標籤不同時跑兩次；進行中的發布不中途取消
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 版號核對與發布說明擷取以 node 執行：先固定 Node 版本，不依賴 runner 預裝的版本
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      # 版號核對會用到 cargo metadata，先備妥工具鏈
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 核對標籤與程式版號、取出發布說明
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # 所有版號來源（兩份 Cargo manifest 的本地套件、tauri.conf.json、package.json、package-lock.json）都須與標籤相同
+          node scripts/check-versions.mjs "$TAG"
+          node scripts/extract-changelog.mjs "$TAG" release-body.md
+          # 多行輸出的界定字串每次隨機產生，並確認不與說明內容重合
+          delim="RELEASE_BODY_$(node -p "require('crypto').randomUUID()")"
+          if grep -qF "$delim" release-body.md; then
+            echo "界定字串與發布說明內容重合，停止發布" >&2
+            exit 1
+          fi
+          {
+            echo "body<<$delim"
+            cat release-body.md
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 確認簽章金鑰已設定
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "尚未設定 secret TAURI_SIGNING_PRIVATE_KEY，停止發布" >&2
+            exit 1
+          fi
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            desktop/src-tauri -> target
+
+      - name: 引擎與命令列測試
+        run: cargo test --workspace --no-fail-fast
+
+      - name: 發布腳本測試
+        run: node --test scripts/extract-changelog.test.mjs scripts/check-versions.test.mjs
+
+      - name: 安裝前端相依
+        working-directory: desktop
+        run: npm ci
+
+      - name: 前端測試
+        working-directory: desktop
+        run: npm test
+
+      - name: 桌面後端測試
+        working-directory: desktop/src-tauri
+        shell: bash
+        run: |
+          # generate_context! 需要前端產物目錄存在
+          (cd .. && npm run build)
+          cargo test
+
+      - name: 建置、簽署並發布
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Amagi Sync ${{ github.ref_name }}'
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: false
+          prerelease: false

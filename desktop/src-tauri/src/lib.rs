@@ -3,9 +3,11 @@
 //!
 //! - 只透過 [`amagi_app_service::Service`] 操作，與 CLI 共用資料目錄與互斥鎖。
 //! - 指令皆為型別化參數與回傳；不提供任意 shell、檔案系統或網路能力。
+//! - 自動更新（D22）只在 Rust 端使用更新器（見 [`update`]），不對網頁端開放更新器權限。
 //! - 會連網或操作 Git 的指令放到阻塞執行緒，避免凍結視窗。
 
 pub mod core;
+mod update;
 
 use std::path::PathBuf;
 
@@ -18,7 +20,7 @@ use amagi_app_service::{AvailableProjects, InviteCancelled, InviteInfo, Joined, 
 use crate::core::{AppInfo, CmdError, CmdResult, ErrorKind, InitDone, Restored};
 
 /// 與 CLI 相同：`AMAGI_SYNC_HOME` 有值時使用該資料目錄，否則為 `%LOCALAPPDATA%\AmagiSync`。
-fn service() -> CmdResult<Service> {
+pub(crate) fn service() -> CmdResult<Service> {
     let dir = std::env::var_os("AMAGI_SYNC_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -133,6 +135,8 @@ async fn trust_notices_ack(up_to_event_id: i64) -> CmdResult<usize> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Offered::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
             list_projects,
@@ -151,7 +155,10 @@ pub fn run() {
             attach,
             rotate,
             trust_notices,
-            trust_notices_ack
+            trust_notices_ack,
+            update::app_version,
+            update::update_check,
+            update::update_install
         ])
         .run(tauri::generate_context!())
         .expect("Amagi Sync 視窗啟動失敗");

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主視窗：只允許 Tauri 核心預設權限與本程式自訂指令；不含 shell、檔案系統、網路 plugin",
+  "description": "主視窗：只允許 Tauri 核心預設權限與本程式自訂指令；不含 shell、檔案系統、網路 plugin 的權限（自動更新只在 Rust 端使用更新器，見 D22）",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

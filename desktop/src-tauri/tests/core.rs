@@ -740,3 +740,97 @@ fn d21_attach_passes_the_follow_up_status_note_to_the_window() {
     let json = serde_json::to_value(&attached).unwrap();
     assert!(json["status_note"].is_string(), "{json}");
 }
+
+/// D22：更新錯誤只取更新器回報的第一行並限制長度；沒有原因時只說本機確知的結果。
+#[test]
+fn update_failed_keeps_first_line_and_bounds_length() {
+    let e = core::update_failed("無法檢查更新", "連不上更新來源\n第二行不應出現");
+    assert_eq!(e.kind, ErrorKind::Failed);
+    assert_eq!(e.message, "無法檢查更新（連不上更新來源）");
+
+    let long = "x".repeat(500);
+    let e = core::update_failed("更新未完成，目前版本未變動", &long);
+    assert!(e.message.starts_with("更新未完成，目前版本未變動（"));
+    assert_eq!(e.message.chars().filter(|c| *c == 'x').count(), 200);
+
+    assert_eq!(
+        core::update_failed("無法檢查更新", "  \n").message,
+        "無法檢查更新"
+    );
+}
+
+/// D22 R1：安裝更新不論是否已初始化都取共用鎖——未初始化的空資料目錄也一樣，
+/// 且與第一台設定（`init`）互斥；釋放後可再取得。
+#[test]
+fn update_lock_is_taken_even_before_init_and_excludes_init_both_ways() {
+    let t = T::new();
+    let a = t.svc();
+    let b = t.svc();
+    assert!(!a.is_initialized());
+    assert!(!a.data_dir().exists(), "前提：資料目錄尚未建立");
+
+    // 方向一：更新持鎖中，另一個行程的第一台設定被擋下，且不留下設定檔
+    let held = core::lock_for_update(&a).expect("未初始化也要取得鎖");
+    let busy = core::lock_for_update(&b).unwrap_err();
+    assert_eq!(busy.kind, ErrorKind::Busy);
+    assert!(busy.message.contains("正在進行"), "{}", busy.message);
+    assert!(b.init(None).is_err(), "更新持鎖中不可開始初始化");
+    assert!(!b.is_initialized());
+    drop(held);
+
+    // 釋放（含失敗返回）後可重新取得
+    drop(core::lock_for_update(&b).expect("釋放後可重新取得"));
+
+    // 方向二：另一個操作持鎖中（初始化、加入、同步皆取同一把鎖），更新不安裝
+    let op = b.lock().unwrap();
+    assert_eq!(core::lock_for_update(&a).unwrap_err().kind, ErrorKind::Busy);
+    drop(op);
+
+    // 已初始化後同樣取鎖
+    b.init(None).unwrap();
+    assert!(a.is_initialized());
+    let held = core::lock_for_update(&a).unwrap();
+    assert_eq!(core::lock_for_update(&b).unwrap_err().kind, ErrorKind::Busy);
+    drop(held);
+}
+
+/// D22 R3：只有重查到的版本與畫面提示的相同才安裝。
+#[test]
+fn update_installs_only_the_version_that_was_offered() {
+    use core::InstallDecision::{Changed, Gone, Proceed};
+    assert_eq!(
+        core::install_decision(Some("0.2.1"), Some("0.2.1")),
+        Proceed
+    );
+    // 提示 A 之後發布了 B：不安裝，改提示 B
+    assert_eq!(
+        core::install_decision(Some("0.2.1"), Some("0.2.2")),
+        Changed
+    );
+    // 從未提示過就要求安裝：不安裝
+    assert_eq!(core::install_decision(None, Some("0.2.1")), Changed);
+    // 提示 A 之後更新來源已無新版
+    assert_eq!(core::install_decision(Some("0.2.1"), None), Gone);
+    assert_eq!(core::install_decision(None, None), Gone);
+
+    // 失敗後重試時換版：提示更新為 B 之後再按一次才安裝 B
+    assert_eq!(
+        core::install_decision(Some("0.2.2"), Some("0.2.2")),
+        Proceed
+    );
+
+    let changed = core::InstallOutcome::Changed {
+        info: core::UpdateInfo {
+            version: "0.2.2".into(),
+            current: "0.2.0".into(),
+            notes: None,
+        },
+    };
+    let json = serde_json::to_value(&changed).unwrap();
+    assert_eq!(json["kind"], "changed");
+    assert_eq!(json["info"]["version"], "0.2.2");
+    assert_eq!(
+        serde_json::to_value(core::InstallOutcome::Gone).unwrap()["kind"],
+        "gone"
+    );
+}

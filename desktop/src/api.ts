@@ -234,6 +234,25 @@ export interface TrustNotice {
   source_device_id: string | null;
 }
 
+/** 可安裝的新版（D22 自動更新） */
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  /** 發布說明；發布端未提供時為 null */
+  notes: string | null;
+}
+
+/** `update_install` 未安裝就返回的原因：更新來源已換成另一個版本，或已無新版 */
+export type UpdateInstallOutcome = { kind: "changed"; info: UpdateInfo } | { kind: "gone" };
+
+/** 下載進度事件（`update-progress`）的內容；`total` 未知時為 null */
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
+
+export const UPDATE_PROGRESS_EVENT = "update-progress";
+
 const ERROR_KINDS: readonly ErrorKind[] = [
   "busy",
   "not_recipient",
@@ -279,4 +298,8 @@ export const api = {
   rotate: (repo: string, allowDirty: boolean) => invoke<BatchResult>("rotate", { repo, allowDirty }),
   trustNotices: () => invoke<TrustNotice[]>("trust_notices"),
   trustNoticesAck: (upToEventId: number) => invoke<number>("trust_notices_ack", { upToEventId }),
+  appVersion: () => invoke<string>("app_version"),
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  /** 成功時程式會被安裝程式結束或自行重新啟動，不會回傳；有回傳代表沒有安裝 */
+  updateInstall: () => invoke<UpdateInstallOutcome>("update_install"),
 };

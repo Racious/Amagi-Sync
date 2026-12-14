@@ -34,8 +34,15 @@ import {
   restoreMessage,
   rotateOutcome,
   stateOf,
+  afterUpdateCheck,
+  afterUpdateCheckError,
+  afterUpdateInstallError,
+  afterUpdateInstallReturned,
   suggestDest,
   TRUST_PUBLISHED_NOTE,
+  updateNoteLines,
+  updateProgressText,
+  updateTitle,
   withTrustNote,
 } from "./text.ts";
 
@@ -444,4 +451,53 @@ test("Push 另外發布了信任清單時要交代，被拒的 Push 也一樣；
   assert.equal(noted.tone, "refused");
   assert.ok(noted.text.includes("D:\\w\\demo") && noted.text.includes("連不上保管庫"), noted.text);
   assert.ok(!noted.text.includes("已同步"));
+});
+
+// ───────────── D22：自動更新 ─────────────
+
+const NEW = { version: "0.2.1", current: "0.2.0", notes: null };
+
+test("背景檢查：沒有新版或檢查失敗都不留痕跡；有新版一律顯示", () => {
+  assert.deepEqual(afterUpdateCheck(null, true), { kind: "idle" });
+  assert.deepEqual(afterUpdateCheckError({ kind: "failed", message: "連不上" }, true), { kind: "idle" });
+  assert.deepEqual(afterUpdateCheck(NEW, true), { kind: "available", info: NEW });
+});
+
+test("手動檢查：沒有新版要說已是最新；失敗要說明原因，不說成已是最新", () => {
+  assert.deepEqual(afterUpdateCheck(null, false), { kind: "up_to_date" });
+  assert.deepEqual(afterUpdateCheck(NEW, false), { kind: "available", info: NEW });
+  const failed = afterUpdateCheckError({ kind: "failed", message: "無法檢查更新（連不上）" }, false);
+  assert.equal(failed.kind, "error");
+  assert.ok(failed.kind === "error" && failed.message.includes("連不上") && failed.info === null);
+});
+
+test("安裝失敗保留新版資訊可再試；標題同時交代新舊版號", () => {
+  const s = afterUpdateInstallError({ kind: "busy", message: "另一個操作正在進行" }, NEW);
+  assert.ok(s.kind === "error" && s.info === NEW && s.message.includes("另一個操作"));
+  const title = updateTitle(NEW);
+  assert.ok(title.includes("0.2.1") && title.includes("0.2.0"), title);
+});
+
+test("下載進度：總長度未知或為 0 時不算百分比；超過總長度不顯示超過 100%", () => {
+  assert.equal(updateProgressText(null), "準備下載…");
+  assert.ok(!updateProgressText({ downloaded: 1048576, total: null }).includes("%"));
+  assert.ok(!updateProgressText({ downloaded: 1048576, total: 0 }).includes("%"));
+  assert.ok(updateProgressText({ downloaded: 1048576, total: 4194304 }).includes("25%"));
+  assert.ok(updateProgressText({ downloaded: 9999999, total: 4194304 }).includes("100%"));
+});
+
+test("發布說明：去掉標題與粗體記號、略過空行、只取前幾行", () => {
+  assert.deepEqual(updateNoteLines(null), []);
+  assert.deepEqual(updateNoteLines("### 新增\r\n\r\n- **邀請碼**加入\n- 第二項"), ["新增", "- 邀請碼加入", "- 第二項"]);
+  assert.equal(updateNoteLines("a\nb\nc\nd", 2).length, 2);
+});
+
+test("按下安裝後版本已變：不當成安裝中，改提示實際查到的版本並標明已變動；已無新版則說已是最新", () => {
+  const NEWER = { version: "0.2.2", current: "0.2.0", notes: "- 另一版" };
+  const s = afterUpdateInstallReturned({ kind: "changed", info: NEWER });
+  assert.deepEqual(s, { kind: "available", info: NEWER, changed: true });
+  assert.ok(updateTitle(NEWER).includes("0.2.2") && !updateTitle(NEWER).includes("0.2.1"));
+  assert.deepEqual(afterUpdateInstallReturned({ kind: "gone" }), { kind: "up_to_date" });
+  // 一般檢查得到的提示不帶「已變動」標記
+  assert.ok(!("changed" in afterUpdateCheck(NEW, false)));
 });

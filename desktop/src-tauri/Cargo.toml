@@ -21,12 +21,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
 amagi-app-service = { path = "../../crates/app-service" }
+amagi-journal = { path = "../../crates/journal" }
 serde = { version = "1", features = ["derive"] }
+# tauri::generate_context! 在設定檔含 plugins 設定時會引用 serde_json
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
-serde_json = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

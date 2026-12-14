@@ -24,8 +24,18 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCQzQ3OTcwOTE0N0U4NUYKUldSZjZFZVJjSG5FZS9xMHhBUG8vS2lvZzBGS0xUWmZVZ2pDL1h3MWhSMU1VZnpPZ2tDbk1tU0cK",
+      "endpoints": ["https://github.com/Racious/Amagi-Sync/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "publisher": "Amagi",

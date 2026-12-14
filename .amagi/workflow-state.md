@@ -1254,10 +1254,108 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
 4. Commit 預覽（版號、Tag `v0.2.0`）→ Push 預覽（含 tag）→ GitHub Release（方式待老爺決定：`gh` 未安裝）
 5. A 安裝試跑（老爺操作），確認讀得到正式資料
 6. 跨機驗收階段一～四（見 12/10 對話所呈計畫）
-7. 自動更新：延後，另立
+7. 自動更新：2026-12-11 老爺裁示「順便做自動更新」，改列下方「工作線：自動更新與 CI 發布」
 
 ### 步驟結果
 
 - 步驟 1（2026-12-10）：版號 0.1.0 → 0.2.0：`Cargo.toml`（workspace）、`desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json`、`desktop/package-lock.json`（根兩處）。`tauri.conf.json` 打包改 `active: true`、`targets: ["nsis"]`、`installMode: currentUser`、語言 TradChinese，補 publisher／category／shortDescription。程式碼中無寫死的版號。
 - 步驟 2（2026-12-10）：新增 `CHANGELOG.md`（0.2.0 新增／變更／升級須知／安裝需求／已知限制；0.1.0 摘要）。0.2.0 一節兼作 Release 說明。
 - 步驟 3（2026-12-10）：`npx tauri build` exit 0，產出 `desktop/src-tauri/target/release/bundle/nsis/Amagi Sync_0.2.0_x64-setup.exe`（4,177,382 bytes，3.98 MiB；SHA-256 `445f682f45500ddbc9d77d293c00512e5b399d9394051521d9db0b904d2a6848`）。NSIS 3.13 與 nsis-tauri-utils 0.6.1 由 tauri-cli 自 GitHub 下載並驗 hash。`cargo test --workspace --no-fail-fast` 291 passed／0 failed（兩個 Cargo.lock 只有自家 crate 版號變動）；前端 `npm test` 17/17；`vue-tsc` 0。未涵蓋：安裝程式實際安裝、啟動（步驟 5 由老爺在 A 操作）。
+
+## 工作線：自動更新與 CI 發布（2026-12-11 起，進行中：步驟 1–6 完成，待 Codex 交叉審查）
+
+- 起因：老爺 2026-12-11「順便做自動更新 可參考COEE TRANSLATE」（天城解讀為參考 Amagi Core 與 Amagi Translator）。
+
+### 現況分析（2026-12-11，皆已讀檔確認）
+
+- Amagi Core（本機 `D:\projects\agent\Amagi-Core`）：`tauri-plugin-updater`＋`tauri-plugin-process`；`tauri.conf.json` 設 `plugins.updater`（pubkey、endpoint 指向同倉 `releases/latest/download/latest.json`、`installMode: passive`）與 `bundle.createUpdaterArtifacts`；`src/composables/useUpdater.ts` 啟動靜默檢查＋手動檢查＋下載進度＋重啟；`.github/workflows/release.yml` 於 tag `v*` 以 `tauri-action` 建置、簽章、建立 Release。
+- Amagi Translator（本機無原始碼，依 vault 交接）：原始碼倉私有，另設公開發布倉 `Amagi-Translator-Releases`；原始碼倉 secrets 為 `TAURI_SIGNING_PRIVATE_KEY` 與 `RELEASES_TOKEN`（fine-grained，只限發布倉 Contents 讀寫）；簽章只在 GitHub Actions 進行。
+- Amagi Sync 缺口
+  - 原始碼倉 `Racious/Amagi-Sync` 為私有：Release 資產未登入無法下載，須比照 Translator 另設公開發布倉。
+  - 無 `.github/`、無 CI；`desktop/src-tauri` 無 updater／process 相依；capabilities 只有 `core:default`（原設計刻意不含網路 plugin）。
+  - `f5f09bc`（0.2.0）不含更新器，尚未推送、未打 tag、未在任何電腦安裝；0.2.0 若照此發布，之後無法自動升級。
+  - 桌面 crate 不在主 workspace，CI 須在 `desktop/` 執行。
+
+### 裁決（2026-12-11）
+
+- 老爺「還是可以改成PUBLIC 直接可以更新布板」→ 天城掃描 155 個追蹤檔與全部歷史（無 token、私鑰、密碼、公司信箱、公司專案名、內網 IP；會公開者為保管庫倉名、裝置指紋與 ID、Windows 帳號名 `AwenRacious`、本機路徑、`.amagi/` 報告與軌跡）後呈報；老爺「改公開並開工」。
+- 定案：原始碼倉 `Racious/Amagi-Sync` 改公開（由老爺在 GitHub 操作，須在推送 `v0.2.0` tag 前完成）；不另設發布倉、不需 `RELEASES_TOKEN`；更新器併入尚未發布的 0.2.0。
+- 更新網址：`https://github.com/Racious/Amagi-Sync/releases/latest/download/latest.json`。
+
+### 步驟清單
+
+1. 簽章金鑰：老爺在自己的終端機產生（密碼自訂，天城不經手），公鑰寫入 `tauri.conf.json`
+2. 後端：加入 updater／process plugin、capabilities 最小權限、`createUpdaterArtifacts`、endpoint
+3. 前端：更新檢查模組＋橫幅（啟動靜默檢查、手動檢查、進度、同步進行中不安裝）＋單元測試
+4. CI：`.github/workflows/release.yml`（tag `v*`：測試 → 建置簽章 → 發布到本倉 Release）＋ CHANGELOG 擷取腳本
+5. 文件：`DECISIONS.md` 新增 D22、`ARCHITECTURE.md`、`CHANGELOG.md` 0.2.0 補自動更新、`TASKS.md`
+6. 自我驗證：workspace 測試、桌面後端與前端測試、`vue-tsc`、本機 `tauri build`（以拋棄式測試金鑰驗證簽章產物）
+7. 交叉審查（Codex）
+8. after-task-review → Commit 預覽 → Push 預覽（含 tag `v0.2.0`）→ 核對 CI 產物與 `latest.json`
+9. 實機驗證更新流程：以 0.2.0 安裝後發 0.2.1 測試升級（需兩個版本才驗得到）
+
+### 需老爺操作
+
+- 產生簽章金鑰並備份私鑰（repo 之外）；原始碼倉設定 secrets `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；倉庫改 Public
+
+### 步驟結果
+
+- 步驟 1（2026-12-11 記；2026-12-14 已完成，見本區末「步驟 1、6 收尾」）：`tauri.conf.json` 的 `plugins.updater.pubkey` 暫為佔位字串 `__UPDATER_PUBKEY__`；老爺在自己的終端機產生金鑰後，天城讀 `.pub` 填入。提交前必須換成正式公鑰。
+- 步驟 2（2026-12-11）：後端加入更新器。
+  - 設計調整：不照 Amagi Core 從前端呼叫 plugin，改為只在 Rust 端使用更新器、前端走三個型別化指令，capabilities 維持 `core:default`（符合 AGENTS.md「Tauri 最小權限」）；因此不需要 process plugin 與前端 plugin 套件。
+  - 新增 `desktop/src-tauri/src/update.rs`（`app_version`、`update_check`、`update_install`；安裝前取 `amagi.lock` 並持有到行程結束；進度事件 `update-progress`）。
+  - 修改：`Cargo.toml`（`tauri-plugin-updater`、`amagi-journal`；`serde_json` 由 dev 移到一般相依——`generate_context!` 在設定含 plugins 時需要）、`Cargo.lock`、`lib.rs`（註冊 plugin 與指令、`service()` 改 `pub(crate)`）、`core.rs`（`UpdateInfo`、`update_failed`）、`tauri.conf.json`（`plugins.updater`、`createUpdaterArtifacts`）、`capabilities/default.json`（只改說明文字）、`tests/core.rs`（新增 1 項）。
+  - 結果：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通過；`cargo test` 13 passed／0 failed（原 12）。
+- 步驟 3（2026-12-11）：前端更新面板。
+  - 新增 `desktop/src/UpdatePanel.vue`；修改 `App.vue`（掛載面板、狀態列顯示版本與「檢查更新」）、`api.ts`（型別與三個指令）、`text.ts`（`UpdateState` 與 `afterUpdateCheck` 等 6 個函式）、`text.test.ts`（新增 5 項）、`style.css`。
+  - 結果：`npm test` 22 passed／0 failed（原 17）；`vue-tsc --noEmit` 無輸出（通過）。
+- 步驟 4（2026-12-11）：CI 發布。
+  - 新增 `.github/workflows/release.yml`（`v*` 標籤：核對版號 → 取發布說明 → 確認金鑰 → 引擎測試 → 前端測試 → 桌面後端測試 → `tauri-action` 建置簽署發布）、`scripts/extract-changelog.mjs`、`scripts/extract-changelog.test.mjs`；`.gitignore` 加 `/release-body.md`。
+  - 結果：`node --test scripts/extract-changelog.test.mjs` 2 passed；對 `v0.2.0` 取出 40 行、對不存在的 `v9.9.9` 結束碼 1。
+  - 未驗證：工作流程本身（本機無 YAML 解析器與 Actions 執行環境，推送標籤後才會第一次執行）；`tauri-action` 的輸入參數沿用 Amagi Core 已在用的寫法，另加 `projectPath: desktop`（未實跑）。
+- 步驟 5（2026-12-11）：文件。`DECISIONS.md` 新增 D22、`ARCHITECTURE.md` 新增「自動更新與發布」、`CHANGELOG.md` 0.2.0 補自動更新、`TASKS.md` 新增 D22 一節。
+- 步驟 6（2026-12-11 執行；本段於 2026-12-14 補記——12/11 當時寫入本檔的指令以結束碼 107 中斷、未寫入；**部分完成：正式公鑰未填**）：自我驗證。
+  - 補做：`update.rs` 新增環境變數 `AMAGI_SYNC_NO_UPDATE_CHECK`（非空時不連更新來源）；`e2e/drive.mjs` 啟動視窗時設定並新增 4 項更新檢查；`UpdatePanel.vue` 關閉鈕補 `data-testid`。
+  - 主 workspace：`cargo fmt --check` 通過；`cargo test --workspace --no-fail-fast` 291 passed／0 failed。
+  - 桌面後端：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通過；`cargo test` 13／0。前端 `npm test` 22／0、`vue-tsc --noEmit` 通過。
+  - 建置：以暫存區的拋棄式測試金鑰（`--config` 覆寫公鑰）執行 `npx tauri build` exit 0，產出 `Amagi Sync_0.2.0_x64-setup.exe`（4,774,415 bytes）與 `.sig`（440 bytes）；此安裝檔只供驗證，不可發布。
+  - 實機視窗腳本 `node e2e/drive.mjs`：第一次執行在「第一次 Push」後等待畫面時中斷（Node 回報 unsettled top-level await，結束碼 13，原因未查明）；立即重跑 106 項全過、失敗 0（原 102＋新增 4）。CLI 執行檔沿用 12/10 15:05 的 release 建置（其後 crates 只有版號變動）。
+  - 未驗證：主 workspace clippy 本輪未重跑（crates 原始碼未改）；CI 工作流程；實際升級；`update_install` 的下載與安裝路徑；實機腳本第一次中斷的原因。
+  - 待辦：填入正式公鑰後重跑桌面建置與實機腳本。
+- 步驟 1、6 收尾（2026-12-14）：正式金鑰與重跑驗證。
+  - 與步驟清單第 1 項的差異：老爺先在自己的終端機執行，`npx` 被 PowerShell 執行原則擋下；其後老爺裁示「天城直接幫我產吧」。天城以 `npx tauri signer generate --ci -w ~/.tauri/amagi-sync-updater.key` 產生**無密碼**金鑰（先前已向老爺說明代產只能無密碼）。私鑰在 `C:\Users\User\.tauri\`（repo 之外），天城未讀取其內容。
+  - 改檔：`desktop/src-tauri/tauri.conf.json`（`pubkey` 換成正式公鑰，金鑰識別碼 `7BC479709147E85F`）、`DECISIONS.md`（D22 私鑰保管一句改為現況）、`.github/workflows/release.yml`（註解說明密碼 secret 可不設）。
+  - 前端：`npm test` 22／0；`npm run build`（`vue-tsc`＋vite）通過。
+  - 桌面後端：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通過；`cargo test` 13／0。
+  - 建置：以正式金鑰（環境變數帶檔案路徑、密碼為空）執行 `npx tauri build` exit 0，產出 `Amagi Sync_0.2.0_x64-setup.exe`（4,776,565 bytes，SHA-256 `8d08d39a…bd1d1341`）與 `.sig`（440 bytes）；`.sig` 內的金鑰識別碼與 `.pub` 相符。此檔為本機驗證產物，正式安裝檔仍由 CI 產出。
+  - 實機視窗腳本 `node e2e/drive.mjs`：一次執行即 106 項全過、失敗 0，結束碼 0（12/11 的首次中斷未重現）。
+  - 未驗證：主 workspace 測試本輪未重跑（crates 未改）；CI 工作流程；實際升級；`update_install` 的下載與安裝路徑。
+  - 待老爺：離線備份私鑰；設定 secret `TAURI_SIGNING_PRIVATE_KEY`（密碼 secret 不需設）；原始碼倉改 Public。
+- 步驟 7（2026-12-14，**進行中：已送審，等待 Codex 報告**）：交叉審查 r1。
+  - 交辦單 `.amagi/reports/2026-12-14-d22-updater-brief.md`（一角色一檔新格式；範圍為 `f5f09bc` 之後的未提交工作目錄，23 檔，指紋取於 13:45）。
+  - 報告 `.amagi/reports/2026-12-14-d22-updater-review.md`（審查方寫）；評估 `.amagi/reports/2026-12-14-d22-updater-resolution.md`（待報告後建立）。
+  - 送審前自驗的缺口已於交辦單明列：紀錄自查未完整執行、未做同類掃描。
+  - r1 報告已到（2026-12-14）：R1–R4 中、R5 低，共 5 項必要修正，皆為靜態判讀。主導方逐項讀檔查證後全數採納，R3 改判為低；評估在 `.amagi/reports/2026-12-14-d22-updater-resolution.md`。**尚未修正**：R2 做法、R3 修或接受風險、三項比較方案待老爺裁決。
+  - r1 修正（2026-12-14，老爺裁決「照建議全修」）：R1 一律取鎖（`core::lock_for_update`）、R2 查詢移到取鎖前並設 30 秒與下載 10 分鐘時限、R3 後端記住已提示版號（`install_decision`、`InstallOutcome`）、R4 `scripts/check-versions.mjs`、R5 四份文件對齊、CI 界定字串改隨機。同類掃描表與逐項證據在 resolution r1。
+  - 重驗：前端 `npm test` 23／0、`npm run build` 通過；桌面後端 fmt、clippy 通過、`cargo test` 15／0；腳本測試 6／0；正式金鑰簽署建置 exit 0（4,788,645 bytes）；實機腳本 106／0。未驗證：時限的實際行為、有新版時的畫面流程、CI、主 workspace 測試未重跑。
+  - r2 已送複審（brief 追加 `## r2`，25 檔，指紋取於 14:03）；等待 Codex 報告。
+  - r2 報告已到（2026-12-14）：R1–R4 與界定字串修正成立；**R5 漏掃示警**（`CHANGELOG.md:52` 仍寫「尚無自動更新」，會進入 Release 說明）與掃描紀錄勘誤，皆低。主導方查證屬實、採納，已停止修正；漏因與擬處置記於 resolution r2。**待老爺裁決是否續行**。
+  - r2 處置（2026-12-14，老爺「同意續行」，並同意不送 r3）：R5 正式同類掃描（4 筆已修：`CHANGELOG.md:52` 與三處過期的「待交叉審查」標題）、r1 掃描表勘誤（鎖檔筆數 25 更正為本地 16＋第三方 9、補述搜尋缺口）、CI 的 Setup Node 前移。重驗：發布說明擷取 46 行不再矛盾、腳本測試 6／0、版號核對 13 處一致。本輪未改程式碼，未重跑 Rust 與前端。**r2 的修正未經複審**。
+- 步驟 8（2026-12-14，進行中）：after-task-review。
+  - `.amagi/after-task-review.md` 仍不存在，比照前例以自問方式回顧，未建立該檔。
+  - 需求是否達成：D22 六項驗收的程式與設定皆已實作；兩輪交叉審查的 7 項發現（r1 五項、r2 兩項）全部採納並修正。驗收 1、4、5 的執行面（實際下載驗簽安裝、同步競爭與停滯下載、CI 與 `latest.json`）尚無證據，須發布後驗證。
+  - 證據是否客觀：r1 修正後的全套（前端 23／0、桌面後端 15／0、腳本 6／0、fmt、clippy、正式金鑰簽署建置、實機腳本 106／0）為天城 12/14 親跑；r2 只重跑腳本。主 workspace 291／0 為 12/11 的結果，其後 `crates/` 未改。
+  - 未解風險：
+    - 更新流程從未端到端執行；第一次真正的驗證是 0.2.0 發布後再發 0.2.1。CI 工作流程從未執行。
+    - 簽章私鑰無密碼，存於公司電腦 `~/.tauri`，離線備份尚未確認。
+    - 查詢 30 秒、下載 10 分鐘的時限未實測；`Offered` 狀態與 `update_install` 整體流程無自動化測試。
+    - `Cargo.lock` 不在版號核對範圍，CI 的 `cargo test` 未加 `--locked`。
+    - CI 單一 job、第三方 action 未以 SHA 釘選、Release 直接公開（已記入 D22 已知限制）。
+    - 實機腳本 12/11 首次中斷的原因仍未查明（其後三次皆一次通過）。
+  - 流程檢討：
+    - 兩度在等待審查報告時過早觸發：只認輪次標題不足以判定報告完成，應同時看檔首狀態與內容是否穩定。
+    - R5 漏掃出於把文件修正當成免掃：對外文件（尤其會進入發布說明者）新增敘述時，須回頭以關鍵詞檢查同一文件既有的相反敘述；「屬文件勘正」不是略過同類掃描的理由。
+    - R1 的錯誤前提「未初始化就沒有資料可保護」沒有回頭對照 `init`／`join` 的實際取鎖時機；以狀態旗標推定「沒有進行中的操作」之前，應先查該旗標是在流程的哪一步才成立。
+    - 12/11 的實作跨工作階段交接後，送審前的逐行自查沒有補做，只能在交辦單如實申報；之後跨日接續的實作應在送審前補完。
+  - 歸檔：提交後本工作線仍有推送、打 tag、CI 核對與升級實測未做，屬未結案，保留於本檔。
+  - 未經獨立審查的範圍（2026-12-14 老爺於 commit 預覽「確認提交」）：r2 的修正——`CHANGELOG.md` 一句、三處章節標題、`release.yml` 的 Setup Node 順序、resolution 的掃描表與勘誤。理由：僅文件文字與 CI 步驟順序，不含程式邏輯；老爺同意不送 r3。

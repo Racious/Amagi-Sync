@@ -12,6 +12,7 @@ import {
 import AvailablePanel from "./AvailablePanel.vue";
 import InvitePanel from "./InvitePanel.vue";
 import SetupPanel from "./SetupPanel.vue";
+import UpdatePanel from "./UpdatePanel.vue";
 import {
   errorMessage,
   folderName,
@@ -291,12 +292,27 @@ function ackNotices(): Promise<void> {
   });
 }
 
+/** 目前執行中的版本；讀不到時不顯示 */
+const version = ref<string | null>(null);
+const updater = ref<InstanceType<typeof UpdatePanel> | null>(null);
+
+async function loadVersion(): Promise<void> {
+  try {
+    version.value = await api.appVersion();
+  } catch {
+    version.value = null;
+  }
+}
+
 function manualRefresh(): Promise<void> {
   flash.value = null;
   return refreshAll();
 }
 
-onMounted(refreshAll);
+onMounted(() => {
+  void loadVersion();
+  void refreshAll();
+});
 </script>
 
 <template>
@@ -325,6 +341,7 @@ onMounted(refreshAll);
 
     <main class="content">
       <p v-if="fatal" class="banner fail" data-testid="fatal">{{ fatal.text }}</p>
+      <UpdatePanel ref="updater" :busy="busy" :exclusive="exclusive" />
       <p v-if="flash" class="msg flash" :class="flash.tone" data-testid="flash">{{ flash.text }}</p>
 
       <SetupPanel
@@ -507,6 +524,17 @@ onMounted(refreshAll);
       <span>保管庫：<span class="mono">{{ info.storage_url ?? "未設定" }}</span></span>
       <span class="spacer" />
       <span>此裝置指紋：<span class="mono">{{ info.fingerprint }}</span></span>
+      <span v-if="version" data-testid="version">
+        版本 {{ version }}
+        <button
+          class="linklike"
+          data-testid="update-check"
+          :disabled="updater?.state.kind === 'checking' || updater?.state.kind === 'installing'"
+          @click="updater?.check(false)"
+        >
+          檢查更新
+        </button>
+      </span>
     </footer>
   </div>
 </template>

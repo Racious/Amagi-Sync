@@ -575,6 +575,21 @@ cargo test --workspace
 - **已知限制**
   - 認出邀請已被領取時，移除本機紀錄與寫入「已被使用」事件之間失敗，取消仍可能說成已取消。
 
+### D22：自動更新與 CI 發布（2026-12-11 實作；2026-12-14 交叉審查 r1–r2）
+
+設計裁決見 `DECISIONS.md` D22；軌跡見 `.amagi/workflow-state.md`「工作線：自動更新與 CI 發布」。
+
+- **內容**
+  - 後端：`update.rs`（三個指令、共用互斥鎖、進度事件、查詢與下載時限、已提示版號）、`core.rs` 的 `UpdateInfo`、`update_failed`、`lock_for_update`、`install_decision`、`InstallOutcome`、`tauri.conf.json` 的更新器設定與 `createUpdaterArtifacts`。
+  - 前端：`UpdatePanel.vue`、`text.ts` 的更新狀態與文字、狀態列的版本與「檢查更新」。
+  - 發布：`.github/workflows/release.yml`、`scripts/extract-changelog.mjs`、`scripts/check-versions.mjs`。
+  - 交叉審查 r1（2026-12-14）：R1–R5 已修正，見 `.amagi/reports/2026-12-14-d22-updater-resolution.md`。
+- **證據**：見軌跡檔該工作線的「步驟結果」。
+- **未涵蓋**
+  - 實際從舊版升級到新版（需要兩個已發布的版本）。
+  - CI 工作流程本身（推送標籤後才會第一次執行）。
+  - `update.rs` 的三個指令需要 Tauri 執行環境與網路，沒有單元測試；取鎖與版本核對已抽到 `core.rs` 並有測試，其餘（時限、已提示版號的存取、下載安裝）以編譯、程式碼審閱與日後實機驗證涵蓋。
+
 ### 步驟 8 觀察
 
 - T06：已擁有全部 commit 的裝置，Fetch 會略過缺失物件，不會察覺 storage 損壞；只有需要該物件的裝置（新裝置、落後裝置）才會報錯。是否要加「storage 完整性檢查」指令，待 M2 診斷功能一併評估。

@@ -107,6 +107,8 @@ async function launch(dataDir) {
     env: {
       ...process.env,
       AMAGI_SYNC_HOME: dataDir,
+      // 全程不連網：不向 GitHub 查詢新版（D22）
+      AMAGI_SYNC_NO_UPDATE_CHECK: "1",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       // 每個資料目錄用自己的 WebView2 設定檔，避免前一個視窗的程序仍佔用除錯埠
       WEBVIEW2_USER_DATA_FOLDER: path.join(root, `webview-${launches}`),
@@ -202,6 +204,15 @@ check("狀態列顯示本機保管庫路徑", bar?.includes("vault.git"), bar);
 check("狀態列顯示指紋", /[0-9A-F]{4}(-[0-9A-F]{4}){7}/.test(bar ?? ""));
 check("尚無專案時顯示空白提示", await exists('[data-testid="no-projects"]'));
 check("頁面沒有載入任何外部來源", (await evaluate(`performance.getEntriesByType("resource").every((r) => new URL(r.name).hostname.endsWith("localhost"))`)) === true);
+
+// 1b. 自動更新（D22）：本腳本以環境變數停用連線，只驗證畫面行為
+check("狀態列顯示目前版本", /版本 \d+\.\d+\.\d+/.test((await text(testid("version"))) ?? ""), await text(testid("version")));
+check("背景檢查更新失敗不打擾使用者", !(await exists(testid("update"))) && !(await exists(testid("update-error"))));
+await click(testid("update-check"));
+for (let i = 0; i < 50 && !(await exists(testid("update-error"))); i++) await sleep(100);
+check("手動檢查更新失敗會說明原因，不說成已是最新", (await text(testid("update-error")))?.includes("已停用更新檢查") && !(await exists(testid("update-none"))), await text(testid("update-error")));
+await click(testid("update-dismiss"));
+check("關閉更新訊息後恢復原狀", !(await exists(testid("update-error"))));
 
 // 2. 加入專案：錯誤輸入
 await click('[data-testid="add-toggle"]');

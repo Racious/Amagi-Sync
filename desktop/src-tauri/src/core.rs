@@ -11,6 +11,7 @@ use amagi_app_service::dto::{
 use amagi_app_service::{
     AvailableProjects, InviteCancelled, InviteInfo, Joined, Service, ServiceError,
 };
+use amagi_journal::SyncLock;
 use serde::Serialize;
 
 /// 錯誤種類；前端依此決定呈現方式，不比對訊息字串。
@@ -52,6 +53,80 @@ impl From<ServiceError> for CmdError {
 }
 
 pub type CmdResult<T> = Result<T, CmdError>;
+
+/// 可安裝的新版（D22 自動更新）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateInfo {
+    /// 新版版號
+    pub version: String,
+    /// 目前執行中的版號
+    pub current: String,
+    /// 發布說明；發布端未提供時為 null
+    pub notes: Option<String>,
+}
+
+/// 更新相關的錯誤：`what` 說明本機確知的結果，`detail` 為更新器回報的原因。
+/// 更新器的錯誤可能帶下載網址（公開的 Release 位址，不含憑證），只取第一行並限制長度。
+pub fn update_failed(what: &str, detail: &str) -> CmdError {
+    let line = detail.lines().next().unwrap_or("").trim();
+    let short: String = line.chars().take(200).collect();
+    CmdError {
+        kind: ErrorKind::Failed,
+        message: if short.is_empty() {
+            what.to_string()
+        } else {
+            format!("{what}（{short}）")
+        },
+    }
+}
+
+/// 安裝更新前取得與 CLI 共用的互斥鎖。
+///
+/// 不論是否已初始化都取鎖：第一台設定與邀請碼加入在設定檔出現之前就已取鎖並開始寫入，
+/// 不能以「尚未初始化」推定沒有進行中的操作。比照 `Service::init` 先建立資料目錄。
+pub fn lock_for_update(svc: &Service) -> CmdResult<SyncLock> {
+    std::fs::create_dir_all(svc.data_dir())
+        .map_err(|e| update_failed("無法開始更新", &e.to_string()))?;
+    match svc.lock() {
+        Ok(lock) => Ok(lock),
+        Err(ServiceError::Busy) => Err(CmdError {
+            kind: ErrorKind::Busy,
+            message: "另一個操作（視窗或命令列）正在進行，請等它完成後再更新".into(),
+        }),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// 按下安裝後重新查詢的結果該如何處理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallDecision {
+    /// 與畫面提示的版本相同：安裝
+    Proceed,
+    /// 查到的版本與提示的不同（或從未提示過）：不安裝，改提示查到的版本
+    Changed,
+    /// 已無可安裝的新版：不安裝
+    Gone,
+}
+
+/// `offered` 為最近一次提示給使用者的版號，`found` 為這次重查到的版號。
+/// 只有兩者相同才安裝，使用者看到的版號與說明就是實際安裝的版本。
+pub fn install_decision(offered: Option<&str>, found: Option<&str>) -> InstallDecision {
+    match (offered, found) {
+        (_, None) => InstallDecision::Gone,
+        (Some(a), Some(b)) if a == b => InstallDecision::Proceed,
+        _ => InstallDecision::Changed,
+    }
+}
+
+/// `update_install` 未安裝就返回時的原因（安裝成功時程式會結束，不會回傳）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallOutcome {
+    /// 更新來源已換成另一個版本：請使用者看過新的提示後再確認
+    Changed { info: UpdateInfo },
+    /// 更新來源已沒有比目前更新的版本
+    Gone,
+}
 
 fn invalid(message: &str) -> CmdError {
     CmdError {

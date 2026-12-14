@@ -535,3 +535,28 @@ select:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+
+/* ───── D22：自動更新 ───── */
+
+.panel.update {
+  border-left: 3px solid var(--ok);
+}
+
+.panel.update.fail {
+  border-left-color: var(--fail);
+}
+
+.linklike {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.linklike:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

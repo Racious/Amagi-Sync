@@ -92,6 +92,13 @@
 - **視窗**：未初始化畫面的兩個入口（輸入邀請碼／第一台電腦）、畫面內設定保管庫位址、「邀請新電腦」面板、可取回專案區塊、信任變動通知、專案列的「重新加密」。可取回專案區塊另有「接上既有資料夾」（這台已有 clone 時，`Service::project_attach` 沿用保管庫裡的專案 ID，並以最新一代所列的全部分支與 tag 登記，不動工作區；本機尚未有的分支顯示待下載，Pull 時建立。r3 起先驗證、通過才登記：全程一次取鎖；在正式 journal 的暫存副本 `tmp/attach-<uuid>.db` 上試登記，以 `engine_run_in` 取得保管庫的版本到隔離 ref，主要分支須存在於本機且沒有任何分支與已發布歷史無共同祖先；副本用完即刪。r4 起驗證回傳引擎實際寫入的隔離 ref（`sync-core` 的 `RefWrite`／`Engine::isolated_ref_writes`），驗證不過或正式登記寫不進去時以 `undo_ref_writes` 逐筆帶舊值還原，他人同時寫的 ref 不碰；通過後在正式 journal 上再查一次狀態（失敗不撤銷登記，原因放在 `ProjectAdded.status_note`，CLI 與視窗顯示；r5 起桌面指令回傳 `Attached { project, status_note }`）。r5 起匯入物件用的一次性 `refs/amagi/incoming/*` 帶預期值清除，刪不掉者也記入 `RefWrite`（原本不存在），由同一套還原再試並列名；首次信任來源與信任點以 journal `record_trust_first` 同一交易寫入。測試用掛鉤 `Service::with_attach_probe` 在驗證完成、還原或登記之前呼叫一次）。Push 與重新加密的結果在等待確認未提交變更的期間與確認之後，都保留「另外發布了信任清單」的說明（`text.ts` 的 `pushView`／`rotateOutcome`）；邀請清單標示「取消中」。對應指令 12 個（見 `desktop/src-tauri/src/core.rs`）。
 - **祕密的落點**：邀請碼只出現在建立當下的回傳值（CLI 輸出、視窗面板的記憶體）；`InviteCreatedDto` 是 `dto` 模組唯一含祕密的型別，不實作 Debug／Clone。保管庫內的邀請包是密文，不含邀請碼、裝置 ID 或金鑰字樣（有測試）。 新電腦尚未啟用時，邀請包解出的新裝置金鑰只存在加入紀錄（`join.dpapi`，DPAPI 保護），啟用後或加入作廢時刪除。
 
+### 自動更新與發布（D22；2026-12-11 實作，2026-12-14 交叉審查 r1–r2）
+
+- **更新器**：`desktop/src-tauri/src/update.rs`，使用 `tauri-plugin-updater`（只在 Rust 端）。指令 `app_version`、`update_check`（回 `UpdateInfo` 或 null）、`update_install`（重新查詢，時限 30 秒、不持鎖 → 核對與最近一次提示的版號相同，不同則不安裝並回傳 `InstallOutcome` → 取共用互斥鎖，未初始化也取 → 下載，時限 10 分鐘，並驗證簽章 → 安裝）。取鎖與版本核對的邏輯在 `core.rs`（`lock_for_update`、`install_decision`），有測試。下載進度以事件 `update-progress` 送到視窗。
+- **設定**：`tauri.conf.json` 的 `plugins.updater`（公鑰、更新來源、Windows `passive`）與 `bundle.createUpdaterArtifacts`。capabilities 不變（只有 `core:default`）。
+- **視窗**：`UpdatePanel.vue` 啟動時背景檢查一次，有新版才顯示；狀態列（初始化完成後才有）顯示目前版本與「檢查更新」。狀態轉移與文字在 `text.ts`（`afterUpdateCheck` 等），有單元測試。
+- **發布**：`.github/workflows/release.yml` 於 `v*` 標籤觸發；`scripts/check-versions.mjs` 核對所有版號來源與標籤一致；`scripts/extract-changelog.mjs` 取出該版 `CHANGELOG.md` 一節作為 Release 說明。產物為 NSIS 安裝程式、其簽章與 `latest.json`。
+
 ## 3. 並行與原子性
 
 - 原子發布單位 = 一個 storage commit（密文物件與 manifest 同進同退）。

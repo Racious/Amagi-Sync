@@ -21,6 +21,9 @@ import type {
   Status,
   StatusView,
   TrustNotice,
+  UpdateInfo,
+  UpdateInstallOutcome,
+  UpdateProgress,
 } from "./api.ts";
 
 export type Tone = "ok" | "up" | "down" | "div" | "fail" | "mute";
@@ -581,4 +584,66 @@ export function suggestDest(base: string | null, p: AvailableProject): string {
   if (base === null) return "";
   const sep = base.includes("\\") ? "\\" : "/";
   return `${base}${sep}${safeFolderName(p.name) ?? `project-${p.project_id.slice(0, 8)}`}`;
+}
+
+// ───────────── D22：自動更新 ─────────────
+
+/** 更新區塊的狀態；`silent` 的檢查失敗不顯示（啟動時的背景檢查不打擾使用者）。 */
+export type UpdateState =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "up_to_date" }
+  | { kind: "available"; info: UpdateInfo; changed?: true }
+  | { kind: "installing"; info: UpdateInfo; progress: UpdateProgress | null }
+  | { kind: "error"; message: string; info: UpdateInfo | null };
+
+/** 檢查結束後的狀態：有新版一律顯示；沒有新版時，背景檢查不留痕跡。 */
+export function afterUpdateCheck(info: UpdateInfo | null, silent: boolean): UpdateState {
+  if (info !== null) return { kind: "available", info };
+  return silent ? { kind: "idle" } : { kind: "up_to_date" };
+}
+
+/** 檢查失敗後的狀態：背景檢查失敗不顯示（離線是常態），手動檢查才說明原因。 */
+export function afterUpdateCheckError(e: CmdError, silent: boolean): UpdateState {
+  return silent ? { kind: "idle" } : { kind: "error", message: e.message, info: null };
+}
+
+/** 安裝失敗後保留新版資訊，讓使用者可以再試一次。 */
+export function afterUpdateInstallError(e: CmdError, info: UpdateInfo): UpdateState {
+  return { kind: "error", message: e.message, info };
+}
+
+/**
+ * 按下安裝卻沒有安裝就返回：更新來源在提示之後又變了。
+ * 換成另一個版本時改提示該版本，由使用者看過再按一次；已無新版時說已是最新。
+ */
+export function afterUpdateInstallReturned(outcome: UpdateInstallOutcome): UpdateState {
+  return outcome.kind === "changed"
+    ? { kind: "available", info: outcome.info, changed: true }
+    : { kind: "up_to_date" };
+}
+
+export const UPDATE_CHANGED_NOTE = "更新來源已有另一個版本，尚未安裝；請確認下列版本後再按一次。";
+
+export function updateTitle(info: UpdateInfo): string {
+  return `有新版本 ${info.version}（目前 ${info.current}）`;
+}
+
+/** 下載進度文字；總長度未知或為 0 時只顯示已下載量。 */
+export function updateProgressText(p: UpdateProgress | null): string {
+  if (p === null) return "準備下載…";
+  const mb = (n: number) => (n / 1048576).toFixed(1);
+  if (p.total === null || p.total <= 0) return `已下載 ${mb(p.downloaded)} MB`;
+  const pct = Math.min(100, Math.floor((p.downloaded / p.total) * 100));
+  return `已下載 ${pct}%（${mb(p.downloaded)}／${mb(p.total)} MB）`;
+}
+
+/** 發布說明只取前幾行非空白內容（完整說明在 Release 頁）；去掉 Markdown 標題與粗體記號。 */
+export function updateNoteLines(notes: string | null, max = 6): string[] {
+  if (notes === null) return [];
+  return notes
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim())
+    .filter((l) => l.length > 0)
+    .slice(0, max);
 }
