@@ -207,6 +207,10 @@ check("頁面沒有載入任何外部來源", (await evaluate(`performance.getEn
 
 // 1b. 自動更新（D22）：本腳本以環境變數停用連線，只驗證畫面行為
 check("狀態列顯示目前版本", /版本 \d+\.\d+\.\d+/.test((await text(testid("version"))) ?? ""), await text(testid("version")));
+// 標題列版號：限定在 header 內且實際可見；主畫面記下的值供第一次設定畫面比對（同一執行檔）
+const headerVersion = 'header.bar [data-testid="app-version"]';
+const shownVersion = (await evaluate(`${q(headerVersion)}?.checkVisibility() ?? false`)) ? await text(headerVersion) : null;
+check("標題列常駐顯示目前版本，且與狀態列一致", shownVersion !== null && shownVersion === `v${(await text(testid("version")))?.match(/\d+\.\d+\.\d+/)?.[0]}`, shownVersion);
 check("背景檢查更新失敗不打擾使用者", !(await exists(testid("update"))) && !(await exists(testid("update-error"))));
 await click(testid("update-check"));
 for (let i = 0; i < 50 && !(await exists(testid("update-error"))); i++) await sleep(100);
@@ -364,6 +368,7 @@ const headA = git(repo, "rev-parse", "HEAD");
 await launch(homeC);
 await idle();
 check("新電腦顯示第一次設定畫面，預設為輸入邀請碼", (await exists(testid("not-initialized"))) && (await exists(testid("join-form"))));
+check("第一次設定畫面的標題列也顯示同一版本", (await evaluate(`${q(headerVersion)}?.checkVisibility() ?? false`)) && (await text(headerVersion)) === shownVersion, await text(headerVersion));
 await fill(testid("join-url"), vault.split(path.sep).join("/"));
 await fill(testid("join-code"), "ABCDE");
 await click(testid("join-submit"));

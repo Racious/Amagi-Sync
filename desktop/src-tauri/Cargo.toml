@@ -1,7 +1,7 @@
 [package]
 name = "amagi-sync-desktop"
 description = "Amagi Sync 桌面視窗（Tauri 2）：只透過共用服務層操作，與 CLI 共用同一核心與互斥鎖"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.89"
 publish = false

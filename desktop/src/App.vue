@@ -319,6 +319,8 @@ onMounted(() => {
   <div class="shell">
     <header class="bar">
       <h1>Amagi Sync</h1>
+      <!-- 任何畫面（含第一次設定）都能確認目前版本 -->
+      <span v-if="version" class="ver" data-testid="app-version">v{{ version }}</span>
       <span class="spacer" />
       <button
         v-if="info?.initialized && info.storage_url"

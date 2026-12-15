@@ -1410,3 +1410,18 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
   - 驗證：`check-versions v0.2.2` 13 處一致、`extract-changelog 0.2.2` 3 行、workspace 與桌面 `cargo check` 通過；完整測試交 CI（無程式變更）。
   - 決定保留 `%LOCALAPPDATA%\AmagiSync` 既有測試資料（12/7–12/8 實機測試留下），升級後一併驗證資料仍在。
   - 未完項：提交推送 tag `v0.2.2` → CI → 0.2.1 實機升級（提示、下載、簽章、安裝、重開、資料保留）。
+  - 發布（12/15，老爺 `commit+push`）：提交 `dba3298`，推送 `74f05c3..dba3298`、輕量 tag `v0.2.2`→`dba3298`（本機先誤建附註標籤，推送前改為與 v0.2.1 一致的輕量標籤）。CI run 49480884091 **success**（06:37–07:00Z）；Release v0.2.2 非草稿、非預覽版：安裝檔 4,770,664 bytes、`.sig` 440、`latest.json` 1,585；`latest/download/latest.json` 匿名 200、version 0.2.2、兩平台指向 v0.2.2，簽章金鑰識別碼 `7BC479709147E85F` 相符。待：老爺在 0.2.1 實機升級。
+  - 升級實測（12/15 15:10）：老爺在 0.2.1 升級成功。核對：解除安裝登錄 `Amagi Sync` DisplayVersion 0.2.2、執行中 `amagi-sync-desktop.exe` 15:10:34 啟動、ProductVersion 0.2.2。
+    - 資料保留**未驗到**：老爺先前已在終端機把 `%LOCALAPPDATA%\AmagiSync` 改名為 `AmagiSync.old`（資料完整在該處），0.2.2 開啟時建立新的空資料夾（僅 `amagi.lock`），故顯示「設定這台電腦」。非升級造成。待老爺關程式、刪空資料夾、改回原名後重開確認。
+
+## 工作線：標題列常駐版號（0.2.3）
+
+- 需求（12/15，老爺）：介面沒有地方顯示目前版本、查起來不方便 → 裁決「標題列常駐版號」（甲案）。
+- 分析：版號原只在狀態列（`App.vue` footer，`v-if="info?.initialized"`），第一次設定畫面看不到。指派：小而明確，天城自做、4.5 交 Codex 審。
+- 步驟：
+  1. 實作：`App.vue` 標題旁加 `<span class="ver" data-testid="app-version">v{{ version }}</span>`（讀不到版本時不顯示；狀態列版號與「檢查更新」不動）；`style.css` 加 `.ver`（`--t2`、12px、等寬數字）；`e2e/drive.mjs` 加 2 項檢查（主畫面標題列與狀態列版號一致、第一次設定畫面也顯示）。
+  2. 驗證：`npm run build` 通過、`npm test` 23／0；實機 e2e（`node e2e/drive.mjs`，合成資料）108／0，含新增「標題列常駐顯示目前版本，且與狀態列一致」→ "v0.2.2"、「第一次設定畫面的標題列也顯示目前版本」→ "v0.2.2"（首跑僅留尾 25 行，未重建再跑一次留完整輸出）。
+  3. 4.5 交 Codex 審：brief `.amagi/reports/2026-12-15-header-version-brief.md`。
+  4. Codex r1：無必要修正；採納 e2e 補強（限定 header、可見性、設定畫面與主畫面同值比對），重跑 e2e 108／0。評估見 `.amagi/reports/2026-12-15-header-version-resolution.md`。
+  5. 升版 0.2.3（13 處，check-versions 一致）、CHANGELOG `[0.2.3]` 改善一節（extract 3 行）、workspace 與桌面 `cargo check` 通過。
+- 未完項：提交推送 tag `v0.2.3` → CI → 0.2.2→0.2.3 升級實測（含資料保留補驗）。

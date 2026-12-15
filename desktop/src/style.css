@@ -103,6 +103,13 @@ h1 {
   font-weight: 600;
 }
 
+/* 標題旁的版本號：常駐、低調 */
+.ver {
+  color: var(--t2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 h2 {
   margin: 0 0 8px;
   font-size: 18px;
