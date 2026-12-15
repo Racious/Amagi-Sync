@@ -1398,3 +1398,9 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
   - 步驟 7（12/15）：Codex r1 報告 R1〔中〕新建 UNC 目標登記失敗、B1 末段大小寫驗收邊界。R1 採納並逕修（`plain_path`，同類掃描僅 1 處），lib 13／0、路徑測試 2／0、fmt、clippy 通過；B1 天城建議甲案（明訂末段照輸入寫法、收斂用語、補測試），**待老爺裁決**。評估見 `.amagi/reports/2026-12-15-path-normalize-resolution.md` r1。
   - 步驟 8（12/15，甲案）：CHANGELOG 修正說明收斂（上層資料夾任何寫法一致、新資料夾照輸入寫法建立、補網路共用資料夾說明，並改為符合舊版實際行為）；`restore_to_a_path…` 加末段全大寫查詢。完整重驗：fmt、clippy 通過；workspace 一般 TEMP 294／0；短檔名 TEMP 293／1（`coverage::g10_rebase_in_progress_is_refused` 於測試夾具 `GitExe::discover` 得 `UnknownVersion`＝`git --version` 子行程失敗，屬既有偶發 git 子行程問題、與本次路徑修改無關；短檔名下單獨重跑 3 次皆 1／0）；桌面後端 fmt、clippy、15／0；`check-versions v0.2.1` 一致；腳本 6／0；`extract-changelog 0.2.1` 53 行。（首次重驗於 workspace 階段被中斷，已完整重跑。）
   - 裁決（12/15）：老爺「直接出預覽」——R1、B1 的修正**不送 r2 複審**，記為未經獨立複審（r1 已審原修正；R1 為標準修法＋7 例單元測試，B1 僅用語與測試）。CI 演練模式待老爺另行決定。
+
+- 發布（12/15，老爺 `commit+push`）：提交 `e3c4547`（15 檔），推送 `main` `fdb0d28..e3c4547`、新 tag `v0.2.1`→`e3c4547`，遠端核對一致。
+  - CI run 49459123501：**success**，13 個步驟全過（含首次在 GitHub 執行的「建置、簽署並發布」）。
+  - Release `v0.2.1`（非草稿、非預覽版，2026-12-15T04:20:58Z）：`Amagi.Sync_0.2.1_x64-setup.exe` 4,770,030 bytes、`.sig` 440 bytes、`latest.json` 5,814 bytes；發布說明 53 行。
+  - `releases/latest/download/latest.json` 匿名 HTTP 200，`version` 0.2.1，windows-x86_64 與 -nsis 皆指向 v0.2.1 安裝檔；簽章金鑰識別碼 `7BC479709147E85F` 與內建公鑰相符。
+  - 未完項：A 安裝 0.2.1 試跑 → 發 0.2.2 做升級實測 → 跨機驗收。
