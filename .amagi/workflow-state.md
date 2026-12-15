@@ -1404,3 +1404,9 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
   - Release `v0.2.1`（非草稿、非預覽版，2026-12-15T04:20:58Z）：`Amagi.Sync_0.2.1_x64-setup.exe` 4,770,030 bytes、`.sig` 440 bytes、`latest.json` 5,814 bytes；發布說明 53 行。
   - `releases/latest/download/latest.json` 匿名 HTTP 200，`version` 0.2.1，windows-x86_64 與 -nsis 皆指向 v0.2.1 安裝檔；簽章金鑰識別碼 `7BC479709147E85F` 與內建公鑰相符。
   - 未完項：A 安裝 0.2.1 試跑 → 發 0.2.2 做升級實測 → 跨機驗收。
+
+- 0.2.2 升級驗證版（12/15，老爺「發 0.2.2 測升級」）：功能與 0.2.1 相同，僅升版號與 CHANGELOG。
+  - 版號 0.2.1→0.2.2 共 13 處（含兩份 Cargo.lock 各 8 個本地套件，`cargo update --workspace`）；CHANGELOG 新增 `[0.2.2]` 節。
+  - 驗證：`check-versions v0.2.2` 13 處一致、`extract-changelog 0.2.2` 3 行、workspace 與桌面 `cargo check` 通過；完整測試交 CI（無程式變更）。
+  - 決定保留 `%LOCALAPPDATA%\AmagiSync` 既有測試資料（12/7–12/8 實機測試留下），升級後一併驗證資料仍在。
+  - 未完項：提交推送 tag `v0.2.2` → CI → 0.2.1 實機升級（提示、下載、簽章、安裝、重開、資料保留）。
