@@ -585,3 +585,59 @@ fn t07_multi_branch_project_with_skipped_ref_is_partial() {
     assert!(matches!(by["refs/heads/main"], RefPushResult::Behind(1)));
     assert!(matches!(by["refs/heads/dev"], RefPushResult::Published { to, .. } if *to == dev_new));
 }
+
+// ───────────── 路徑正規化（0.2.1：CI 暫存目錄為 8.3 短檔名時還原後查不到專案） ─────────────
+
+/// 把路徑最後一段改成大寫：在 Windows（不分大小寫）上仍指同一個資料夾，但寫法與 canonical 不同。
+fn other_spelling(p: &Path) -> PathBuf {
+    let name = p.file_name().unwrap().to_str().unwrap().to_uppercase();
+    p.with_file_name(name)
+}
+
+#[test]
+fn normalize_is_the_same_before_and_after_the_folder_exists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("existing");
+    std::fs::create_dir(&base).unwrap();
+    // 上層以不同寫法表示、中間夾 `..`、目標還不存在
+    let typed = other_spelling(&base)
+        .join("skip")
+        .join("..")
+        .join("new")
+        .join("deeper");
+    let before = amagi_app_service::normalize(&typed).unwrap();
+    std::fs::create_dir_all(base.join("new").join("deeper")).unwrap();
+    let after = amagi_app_service::normalize(&typed).unwrap();
+    assert_eq!(before, after);
+    assert_eq!(
+        after,
+        amagi_app_service::normalize(&base.join("new").join("deeper")).unwrap()
+    );
+    assert!(!after.to_string_lossy().contains(".."));
+    assert!(!after.to_string_lossy().starts_with(r"\\?\"));
+}
+
+#[test]
+fn restore_to_a_path_spelled_differently_is_found_afterwards() {
+    let t = T::new();
+    let (a, b) = t.pair();
+    let ra = t.repo("spelled");
+    let pid = a.project_add(&ra, "main", None).unwrap().project_id;
+    assert!(matches!(
+        a.push(&ra, false).unwrap(),
+        PushOutcome::Published { .. }
+    ));
+    // 以不同寫法的上層還原到尚不存在的資料夾（模擬 CI 的 RUNNER~1）
+    let typed = other_spelling(&t.root).join("spelled-b");
+    b.restore(&pid, &typed, "main").unwrap();
+    // 用還原時的寫法、或資料夾建好後的實際路徑，都查得到同一個專案
+    // 新資料夾照輸入的寫法建立；建好後末段換大小寫也查得到（甲案：末段不要求建立前就一致）
+    for p in [
+        typed.clone(),
+        t.root.join("spelled-b"),
+        t.root.join("SPELLED-B"),
+    ] {
+        assert!(b.status(&p).is_ok(), "{}", p.display());
+        assert!(b.history(&p).is_ok(), "{}", p.display());
+    }
+}

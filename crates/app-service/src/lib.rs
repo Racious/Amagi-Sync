@@ -456,22 +456,44 @@ pub type TidyFault = Box<dyn FnMut() -> Option<String> + Send>;
 /// [`Service::with_attach_probe`] 的掛鉤：參數為接上的資料夾。
 pub type AttachProbe = Box<dyn FnOnce(&Path) + Send>;
 
-/// 絕對化並正規化路徑（存在時取 canonical，去掉 Windows 的 `\\?\` 前綴）。
+/// 絕對化並正規化路徑（`\\?\` 長路徑前綴改回一般寫法，見 [`plain_path`]）。
+///
+/// 取「最深一層已存在的上層」的 canonical，再接回其餘尚不存在的部分（照輸入的寫法）：已存在的上層
+/// 不論以短檔名（`RUNNER~1`）或不同大小寫寫成，都得到同一個結果。還原到新資料夾時先登記、後以登記的
+/// 寫法建立，若只在存在時才取 canonical，登記與之後的查詢會對不上。
 pub fn normalize(p: &Path) -> Res<PathBuf> {
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir().map_err(fail)?.join(p)
+    // Windows 上 `absolute` 也會解掉 `.` 與 `..`（不碰檔案系統）
+    let abs = std::path::absolute(p).map_err(fail)?;
+    let mut rest = vec![];
+    let mut cur = abs.as_path();
+    let c = loop {
+        if cur.exists() {
+            let mut c = std::fs::canonicalize(cur).map_err(fail)?;
+            c.extend(rest.iter().rev());
+            break c;
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                cur = parent;
+            }
+            // 連根都不存在（例如不存在的磁碟機）：維持絕對化的結果
+            _ => break abs.clone(),
+        }
     };
-    let c = if abs.exists() {
-        std::fs::canonicalize(&abs).map_err(fail)?
-    } else {
-        abs
-    };
-    let s = c.to_string_lossy();
-    Ok(PathBuf::from(
-        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
-    ))
+    Ok(PathBuf::from(plain_path(&c.to_string_lossy())))
+}
+
+/// `canonicalize` 的 `\\?\` 前綴改回一般寫法，結果仍為絕對路徑：`\\?\C:\…` → `C:\…`、
+/// `\\?\UNC\server\share\…` → `\\server\share\…`；其他形式（如 `\\?\Volume{…}`）沒有對應的一般寫法，維持原樣。
+fn plain_path(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => s.to_string(),
+    }
 }
 
 impl Service {
@@ -1568,6 +1590,29 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_path_keeps_paths_absolute() {
+        let cases = [
+            (r"\\?\C:\Users\a\repo", r"C:\Users\a\repo"),
+            (r"\\?\C:\", r"C:\"),
+            (
+                r"\\?\UNC\server\share\parent\new",
+                r"\\server\share\parent\new",
+            ),
+            (r"\\?\UNC\server\share", r"\\server\share"),
+            (r"\\?\Volume{0000}\x", r"\\?\Volume{0000}\x"),
+            (r"C:\already\plain", r"C:\already\plain"),
+            (r"\\server\share\plain", r"\\server\share\plain"),
+        ];
+        for (input, want) in cases {
+            let got = plain_path(input);
+            assert_eq!(got, want, "{input}");
+            if cfg!(windows) {
+                assert!(Path::new(&got).is_absolute(), "{got}");
+            }
+        }
+    }
 
     #[test]
     fn relative_data_dir_is_rejected() {

@@ -1262,7 +1262,7 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
 - 步驟 2（2026-12-10）：新增 `CHANGELOG.md`（0.2.0 新增／變更／升級須知／安裝需求／已知限制；0.1.0 摘要）。0.2.0 一節兼作 Release 說明。
 - 步驟 3（2026-12-10）：`npx tauri build` exit 0，產出 `desktop/src-tauri/target/release/bundle/nsis/Amagi Sync_0.2.0_x64-setup.exe`（4,177,382 bytes，3.98 MiB；SHA-256 `445f682f45500ddbc9d77d293c00512e5b399d9394051521d9db0b904d2a6848`）。NSIS 3.13 與 nsis-tauri-utils 0.6.1 由 tauri-cli 自 GitHub 下載並驗 hash。`cargo test --workspace --no-fail-fast` 291 passed／0 failed（兩個 Cargo.lock 只有自家 crate 版號變動）；前端 `npm test` 17/17；`vue-tsc` 0。未涵蓋：安裝程式實際安裝、啟動（步驟 5 由老爺在 A 操作）。
 
-## 工作線：自動更新與 CI 發布（2026-12-11 起，進行中：步驟 1–6 完成，待 Codex 交叉審查）
+## 工作線：自動更新與 CI 發布（2026-12-11 起，進行中：`fdb0d28` 與 tag `v0.2.0` 已推送，CI 失敗未發布；路徑缺陷已修並升 0.2.1，未提交、驗證未完、未送審）
 
 - 起因：老爺 2026-12-11「順便做自動更新 可參考COEE TRANSLATE」（天城解讀為參考 Amagi Core 與 Amagi Translator）。
 
@@ -1359,3 +1359,42 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
     - 12/11 的實作跨工作階段交接後，送審前的逐行自查沒有補做，只能在交辦單如實申報；之後跨日接續的實作應在送審前補完。
   - 歸檔：提交後本工作線仍有推送、打 tag、CI 核對與升級實測未做，屬未結案，保留於本檔。
   - 未經獨立審查的範圍（2026-12-14 老爺於 commit 預覽「確認提交」）：r2 的修正——`CHANGELOG.md` 一句、三處章節標題、`release.yml` 的 Setup Node 順序、resolution 的掃描表與勘誤。理由：僅文件文字與 CI 步驟順序，不含程式邏輯；老爺同意不送 r3。
+  - 提交（2026-12-14）：`fdb0d28` `feat(d22): 新增自動更新與 CI 發布流程`，29 檔，作者 あまぎ。本機 `main` 領先 `origin/main` 2 個提交（`f5f09bc`、`fdb0d28`），未推送。
+  - 未完項：老爺離線備份私鑰、設定 secret `TAURI_SIGNING_PRIVATE_KEY`、原始碼倉改 Public → Push 預覽（含 tag `v0.2.0`）→ 核對 CI 產物與 `latest.json` → 步驟 9 升級實測。
+
+- 推送前準備（12/14，老爺自述完成，天城無法代為查證）：(1) 私鑰已離線備份，位置由老爺自行保管；(2) GitHub Secret `TAURI_SIGNING_PRIVATE_KEY` 已於網頁設定（本機無 gh，Secret 不可讀回，待首次 CI 驗證）。(3) 原始碼倉改 Public：待辦。
+
+- 推送（12/14，老爺確認）：`main` `757a493..fdb0d28`，新 tag `v0.2.0` → `fdb0d28`；遠端核對一致。推送前查證原始碼倉匿名 200（已公開）、保管庫倉 404（仍私有）。
+- CI 首次執行 run 49242882701：失敗（23m31s），停在「引擎與命令列測試」，後續建置發布全部跳過，未產生 Release。簽章金鑰檢查步驟通過（Secret 已設）。
+  - 失敗目標 6 個：app-service `invite`/`lifecycle`/`service`/`trust_sync`/`visibility`、cli `cli`（老爺貼紀錄）。
+  - 錯誤：「此路徑尚未登記為專案：C:\Users\runneradmin\...\proj-c」（invite.rs:328 等）。
+  - 根因（天城診斷，已本機重現）：CI 暫存目錄為 8.3 短檔名（RUNNER~1）。`normalize()`（app-service/src/lib.rs:460）對**尚不存在**的路徑不取 canonical，`restore` 以短檔名登記；資料夾建好後再查詢時 canonical 成長檔名 → 對不上。本機將 TMP/TEMP 設為短檔名（LONGTE~1）跑 `d21_invite_then_join_end_to_end_both_directions`，同一行 invite.rs:328:36 以同一訊息失敗。
+  - 屬產品缺陷，非僅 CI 環境問題：使用者以短檔名、或任何與 canonical 寫法不同的路徑還原專案，同樣會登記後查不到。
+  - 對照：本機一般暫存路徑重跑 `cargo test --workspace --no-fail-fast` 291／0 exit 0（與 12/11 相同），確認失敗只在短檔名路徑下出現。
+
+### 修正 CI 失敗：路徑正規化（12/14，老爺核可「照建議做」）
+- 指派：天城自做（單一函式＋測試，改法明確），完成後交 Codex 審查（4.5）。
+- 計畫：
+  1. 同類掃描：產品程式中所有以路徑登記／查詢專案處（`normalize`、`project_by_path`、`repo_path`）。
+  2. 修 `normalize`（app-service/src/lib.rs）：以 `std::path::absolute` 絕對化（Windows 上同時解掉 `.`／`..`），再取「最深一層已存在的上層」canonical 並接回其餘部分；不存在與存在時結果一致。
+  3. 補測試：normalize 前後一致（大小寫不同、含 `..`）；端對端以不同寫法的路徑還原後可查詢。
+  4. 版號 0.2.0 → 0.2.1（13 處＋Cargo.lock 本地套件），CHANGELOG 新增 0.2.1 並註明 0.2.0 未發布；DECISIONS 已知限制。
+  5. 驗證：fmt、clippy、workspace 測試（一般與短檔名 TEMP 各一次）、桌面測試、前端、版號核對。
+  6. 交 Codex 審查 → 評估 → Commit 預覽 → 推送 `v0.2.1`（各自待老爺確認）。
+- 步驟結果：
+  - 步驟 1 同類掃描：產品程式中專案路徑的入口全部經 `normalize`（lib.rs 888/909/1001/1105/1150/1539/1559、available.rs:76），journal 以字串精確比對（journal/lib.rs:844）；桌面 `core.rs:139` 只檢查絕對路徑後交服務層。→ 單一修正點即可涵蓋；另 `sync-core/repo.rs:369` 已自行 canonicalize 比對，不受影響。
+  - 步驟 2 修 `normalize`（crates/app-service/src/lib.rs:459 起）：改用 `std::path::absolute`（MSRV 1.89 可用），往上找最深一層已存在者取 canonical 再接回其餘部分；根都不存在時維持絕對化結果。
+  - 步驟 3 補測試（crates/app-service/tests/service.rs 檔尾）：`normalize_is_the_same_before_and_after_the_folder_exists`（大小寫不同＋`..`＋尚不存在）、`restore_to_a_path_spelled_differently_is_found_afterwards`（以不同寫法還原後兩種寫法都查得到）。新版 2／0；暫時 stash 回舊版 normalize 時兩項皆失敗（證明測得到缺陷）；短檔名 TMP/TEMP 下原失敗的 `d21_invite_then_join_end_to_end_both_directions` 1／0。
+  - 步驟 4 版號與文件：13 處 0.2.0→0.2.1（`check-versions.mjs v0.2.1` 一致 exit 0）；兩份 Cargo.lock 以 `cargo update --workspace` 只更新本地套件 16 行。CHANGELOG：`[0.2.0]` 節改為 `[0.2.1] - 2026-12-14`（0.2.0 未發布，內容併入），加「修正」一節、升級須知與已知限制的版號改 0.2.1、新增已知限制（0.1.0 以其他寫法取回的舊紀錄無程式內修復）；`extract-changelog.mjs 0.2.1` 可擷取（53 行，產物已刪）。DECISIONS D22 已知限制加「0.2.0 未發布」原因與處置。曾誤寫「移除後重新接上」的補救說明，查證程式無移除專案功能後刪除。
+  - 步驟 5 驗證（12/14 收工前，部分完成）：`cargo fmt --check` exit 0；`cargo clippy --workspace --all-targets -D warnings` exit 0；前端 `npm test` 23／0、`npm run build` 通過；發布腳本測試 6／0。
+    - `cargo test --workspace`（一般 TEMP）：292／1，失敗 `invite::d21_attach_names_one_time_refs_it_could_not_clean_up`（invite.rs:797「推送已被遠端接受，但讀回確認失敗：無法列出 storage tree」），疑為已知偶發 git 子行程失敗，與本次修正無直接關聯——**未證實**；收工時已背景單獨重跑 3 次，結果未讀。
+    - `cargo test --workspace`（短檔名 TEMP）：293／0 exit 0（模擬 CI 環境全數通過）。
+    - 桌面後端 `cargo test`、實機腳本：未跑。
+- **未完項（下次接續）**：重跑上列兩項引擎測試確認（含偶發失敗那項）→ 桌面後端測試 → 產 Codex 交辦單（4.5）→ 評估 → Commit 預覽（修正＋0.2.1＋軌跡）→ 推送 `main` 與 `v0.2.1`（各待老爺確認）→ 核對 CI 與 Release。全部變更**未提交**；遠端 `v0.2.0` 標籤保留（指向 fdb0d28，無 Release）。
+    - 補：該失敗與 TASKS.md:389／524 記載的既有偶發問題同型（Push 已被接受、讀回 `ls-tree` 失敗 → PublishUnknown）；單獨重跑 3 次皆 1／0。
+    - 桌面後端：`cargo fmt --check`、`cargo clippy --all-targets -D warnings` 通過，`cargo test` 15／0。步驟 5 驗證全部完成。
+- 12/14 收工：老爺決定明天再繼續。**待老爺裁決**：本次修正送 Codex 審查（天城建議）或略過審查（須註明未經獨立審查）。
+  - 步驟 6（12/15，老爺裁示「送 Codex 審查」）：brief `.amagi/reports/2026-12-15-path-normalize-brief.md` r1（指紋取於 09:06，基準 fdb0d28，軌跡檔不列入）；報告預定 `…-review.md`、評估 `…-resolution.md`。等待 Codex。
+  - 步驟 7（12/15）：Codex r1 報告 R1〔中〕新建 UNC 目標登記失敗、B1 末段大小寫驗收邊界。R1 採納並逕修（`plain_path`，同類掃描僅 1 處），lib 13／0、路徑測試 2／0、fmt、clippy 通過；B1 天城建議甲案（明訂末段照輸入寫法、收斂用語、補測試），**待老爺裁決**。評估見 `.amagi/reports/2026-12-15-path-normalize-resolution.md` r1。
+  - 步驟 8（12/15，甲案）：CHANGELOG 修正說明收斂（上層資料夾任何寫法一致、新資料夾照輸入寫法建立、補網路共用資料夾說明，並改為符合舊版實際行為）；`restore_to_a_path…` 加末段全大寫查詢。完整重驗：fmt、clippy 通過；workspace 一般 TEMP 294／0；短檔名 TEMP 293／1（`coverage::g10_rebase_in_progress_is_refused` 於測試夾具 `GitExe::discover` 得 `UnknownVersion`＝`git --version` 子行程失敗，屬既有偶發 git 子行程問題、與本次路徑修改無關；短檔名下單獨重跑 3 次皆 1／0）；桌面後端 fmt、clippy、15／0；`check-versions v0.2.1` 一致；腳本 6／0；`extract-changelog 0.2.1` 53 行。（首次重驗於 workspace 階段被中斷，已完整重跑。）
+  - 裁決（12/15）：老爺「直接出預覽」——R1、B1 的修正**不送 r2 複審**，記為未經獨立複審（r1 已審原修正；R1 為標準修法＋7 例單元測試，B1 僅用語與測試）。CI 演練模式待老爺另行決定。
