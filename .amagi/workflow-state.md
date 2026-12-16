@@ -1424,4 +1424,6 @@ B 段：桌面程式（Tauri 2＋Vue 3＋TypeScript＋Vite＋Pinia）
   3. 4.5 交 Codex 審：brief `.amagi/reports/2026-12-15-header-version-brief.md`。
   4. Codex r1：無必要修正；採納 e2e 補強（限定 header、可見性、設定畫面與主畫面同值比對），重跑 e2e 108／0。評估見 `.amagi/reports/2026-12-15-header-version-resolution.md`。
   5. 升版 0.2.3（13 處，check-versions 一致）、CHANGELOG `[0.2.3]` 改善一節（extract 3 行）、workspace 與桌面 `cargo check` 通過。
-- 未完項：提交推送 tag `v0.2.3` → CI → 0.2.2→0.2.3 升級實測（含資料保留補驗）。
+- 發布（12/15，老爺 `commit+push`）：提交 `06f3555`，推送 `dba3298..06f3555`、輕量 tag `v0.2.3`。CI run 49489839788 **success**；Release v0.2.3 非草稿、非預覽版（08:08:49Z）：安裝檔 4,771,206 bytes、`.sig` 440、`latest.json` 1,519；latest.json 匿名 200、version 0.2.3、兩平台指向 v0.2.3，金鑰識別碼 `7BC479709147E85F` 相符。
+- 收工（12/15）：老爺已在終端機刪除 15:10 新建的空 `AmagiSync`、把 `AmagiSync.old` 改回原名（天城核對：資料夾建立於 12/7，keys、mirrors、amagi.db、config.json 皆在）；但 15:10 開啟的 0.2.2 視窗仍在執行，需關閉重開才會讀到。老爺確認筆電已有 Git 與 GitHub 登入。日誌：`D:\projects\日誌\2026\12\2026-12-15 Amagi Sync 路徑修正與0.2.1正式發布、0.2.2升級實測 × 0.2.3標題列版號及跨機驗收準備.md`。
+- 未完項（明日接續）：重開程式確認主畫面與專案清單 → 0.2.2→0.2.3 升級實測（標題列 v0.2.3、資料保留）→ 筆電跨機驗收（安裝 0.2.3、邀請碼加入、取回、雙向 Push/Pull）。
